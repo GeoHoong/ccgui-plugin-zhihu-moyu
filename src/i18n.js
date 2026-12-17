@@ -74,6 +74,11 @@ export const EN_I18N = {
   "大 38px": "Large 38px",
   "特大 44px": "XL 44px",
   "不透明度": "Opacity",
+  "靠边收缩": "Edge collapse",
+  "不收起": "Never collapse",
+  "半隐": "Half hidden",
+  "全收（边缘竖条）": "Fully collapsed (edge bar)",
+  "拖到屏幕左/右边缘松手时生效": "Applies when released at the left/right screen edge",
 
   // 悬浮球/面板
   "{title}（可拖动）": "{title} (draggable)",

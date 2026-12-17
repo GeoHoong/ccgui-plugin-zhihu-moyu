@@ -1,6 +1,6 @@
 {
   "name": "ccgui-plugin-zhihu-moyu",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "private": true,
   "description": "CC GUI 插件：带薪知乎 —— 右下角悬浮球刷知乎推荐（非官方）",
   "type": "module",

@@ -99,6 +99,26 @@
 .zm-dock-bridge { position: absolute; top: 0; bottom: 0; width: 12px; display: block; pointer-events: auto; }
 .zm-ball.is-docked-left .zm-dock-bridge { left: -12px; }
 .zm-ball.is-docked-right .zm-dock-bridge { right: -12px; }
+/* 全收模式：贴边只显示一根竖条；悬停/点击时恢复成完整球 */
+.zm-ball.is-docked-bar {
+  border-radius: 3px;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--zm-accent-rgb, 96, 165, 250), 0.55),
+    rgba(var(--zm-accent-rgb, 96, 165, 250), 0.85)
+  );
+  box-shadow: 0 0 8px rgba(var(--zm-accent-rgb, 96, 165, 250), 0.4);
+  opacity: calc(var(--zm-ball-opacity, 0.72) + 0.15);
+  overflow: hidden;
+}
+.zm-ball.is-docked-left.is-docked-bar { border-radius: 0 3px 3px 0; }
+.zm-ball.is-docked-right.is-docked-bar { border-radius: 3px 0 0 3px; }
+.zm-ball.is-docked-bar:hover { transform: none; }
+.zm-ball.is-docked-bar .zm-ball-core,
+.zm-ball.is-docked-bar .zm-ball-icon,
+.zm-ball.is-docked-bar .zm-dock-bridge { display: none; }
+.zm-ball.is-docked-bar::before,
+.zm-ball.is-docked-bar::after { display: none; }
 .zm-ball:focus-visible { opacity: 1; }
 
 /* 边缘流光：关闭 / 速度 */

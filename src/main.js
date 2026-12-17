@@ -148,13 +148,15 @@ const PANEL_MAX_WIDTH = 720;
 const PANEL_MIN_HEIGHT = 360;
 const PANEL_GAP = 10;
 const DRAG_THRESHOLD_PX = 4;
-const DOCK_PEEK_PX = 14; // 靠边收缩后露在屏幕内的宽度
+const DOCK_PEEK_PX = 14; // 半隐时露在屏幕内的宽度
 const DOCK_TRIGGER_PX = 8; // 松手时距左右边缘多少像素内触发靠边收缩
+const DOCK_BAR_WIDTH_PX = 6; // 全收（边缘竖条）的宽度
+const DOCK_BAR_HEIGHT_PX = 30; // 全收（边缘竖条）的高度
 const DEFAULT_SETTINGS = {
   fontSize: 15,
   stealthTitle: "工作笔记",
   filterAds: true,
-  ball: { rx: 1, ry: 1, dock: null },
+  ball: { rx: 1, ry: 1, dock: null, dockMode: "half" },
   panel: null,
   ballStyle: Object.assign({}, BALL_STYLE_DEFAULTS),
 };
@@ -163,6 +165,10 @@ const DEFAULT_SETTINGS = {
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
+}
+
+function normalizeDockMode(value) {
+  return value === "none" || value === "bar" ? value : "half";
 }
 
 function clampUnit(value, fallback) {
@@ -230,6 +236,7 @@ function normalizeSettings(raw) {
       rx: clampUnit(srcBall.rx, DEFAULT_SETTINGS.ball.rx),
       ry: clampUnit(srcBall.ry, DEFAULT_SETTINGS.ball.ry),
       dock: srcBall.dock === "left" || srcBall.dock === "right" ? srcBall.dock : null,
+      dockMode: normalizeDockMode(srcBall.dockMode),
     },
     panel: normalizePanelRect(src.panel),
     ballStyle: normalizeBallStyle(src.ballStyle),
@@ -1544,10 +1551,12 @@ export default function activate(ctx) {
     const title = s.settings.stealthTitle || DEFAULT_SETTINGS.stealthTitle;
     const ballStyle = s.settings.ballStyle;
     const size = ballStyle.size;
-    const dock =
+    const dockMode = normalizeDockMode(s.settings.ball.dockMode);
+    const rawDock =
       s.settings.ball.dock === "left" || s.settings.ball.dock === "right"
         ? s.settings.ball.dock
         : null;
+    const dock = dockMode === "none" ? null : rawDock;
     const pos = ballPx(s.settings.ball, vp, size);
     const [dragPos, setDragPos] = useState(null);
     const [hovered, setHovered] = useState(false);
@@ -1616,7 +1625,9 @@ export default function activate(ctx) {
       const spanY = Math.max(0, vp.h - size - 2 * EDGE_GAP);
       const dockLeft = finalPos.x <= EDGE_GAP + DOCK_TRIGGER_PX;
       const dockRight = finalPos.x >= vp.w - size - EDGE_GAP - DOCK_TRIGGER_PX;
-      const nextDock = dockLeft ? "left" : dockRight ? "right" : null;
+      const currentDockMode = normalizeDockMode(state.settings.ball.dockMode);
+      const nextDock =
+        currentDockMode === "none" ? null : dockLeft ? "left" : dockRight ? "right" : null;
       const rx = dockLeft
         ? 0
         : dockRight
@@ -1626,15 +1637,27 @@ export default function activate(ctx) {
             : 0;
       const ry = spanY > 0 ? Math.round(clamp((finalPos.y - EDGE_GAP) / spanY, 0, 1) * 1000) / 1000 : 0;
       if (nextDock) setHovered(false);
-      applySettings({ ball: { rx: rx, ry: ry, dock: nextDock } });
+      applySettings({ ball: { rx: rx, ry: ry, dock: nextDock, dockMode: currentDockMode } });
     };
 
+    const isBarRest = !!dock && dockMode === "bar" && !dragPos && !hovered;
     let renderPos = pos;
+    let renderWidth = size;
+    let renderHeight = size;
     if (!dragPos && dock && !hovered) {
-      renderPos = {
-        x: dock === "left" ? DOCK_PEEK_PX - size : vp.w - DOCK_PEEK_PX,
-        y: pos.y,
-      };
+      if (dockMode === "bar") {
+        renderWidth = DOCK_BAR_WIDTH_PX;
+        renderHeight = DOCK_BAR_HEIGHT_PX;
+        renderPos = {
+          x: dock === "left" ? 0 : Math.max(0, vp.w - DOCK_BAR_WIDTH_PX),
+          y: pos.y + size / 2 - DOCK_BAR_HEIGHT_PX / 2,
+        };
+      } else {
+        renderPos = {
+          x: dock === "left" ? DOCK_PEEK_PX - size : vp.w - DOCK_PEEK_PX,
+          y: pos.y,
+        };
+      }
     }
     const left = dragPos ? dragPos.x : renderPos.x;
     const top = dragPos ? dragPos.y : renderPos.y;
@@ -1653,14 +1676,15 @@ export default function activate(ctx) {
           " zm-shadow-" +
           ballStyle.shadow +
           (dragPos ? " is-dragging" : "") +
-          (dock ? " is-docked is-docked-" + dock : ""),
+          (dock ? " is-docked is-docked-" + dock : "") +
+          (isBarRest ? " is-docked-bar" : ""),
         title: title,
         "aria-label": title + "（可拖动）",
         style: {
           left: left + "px",
           top: top + "px",
-          width: size + "px",
-          height: size + "px",
+          width: renderWidth + "px",
+          height: renderHeight + "px",
           "--zm-accent-rgb": hexToRgbTriplet(ballStyle.accent),
           "--zm-ball-opacity": String(ballStyle.opacity / 100),
         },
@@ -3194,6 +3218,17 @@ export default function activate(ctx) {
       void resetFeedForFilterChange();
     };
 
+    const updateDockMode = (mode) => {
+      applySettings({
+        ball: {
+          rx: state.settings.ball.rx,
+          ry: state.settings.ball.ry,
+          dock: state.settings.ball.dock,
+          dockMode: normalizeDockMode(mode),
+        },
+      });
+    };
+
     const updateBallStyle = (patch) => {
       setBallStyleMessage("");
       applySettings({ ballStyle: Object.assign({}, state.settings.ballStyle, patch) });
@@ -3432,6 +3467,26 @@ export default function activate(ctx) {
           h("span", { className: "zm-set-inline-msg" }, state.settings.ballStyle.opacity + "%"),
           h("button", { type: "button", className: "zm-btn", onClick: resetBallStyle }, "恢复默认外观"),
           ballStyleMessage ? h("span", { className: "zm-set-inline-msg" }, ballStyleMessage) : null
+        ),
+        h(
+          "div",
+          { className: "zm-set-row zm-set-inline" },
+          h("label", { className: "zm-set-label", htmlFor: "zm-ball-dock" }, "靠边收缩"),
+          h(
+            "select",
+            {
+              id: "zm-ball-dock",
+              className: "zm-select",
+              value: normalizeDockMode(state.settings.ball.dockMode),
+              onChange: (event) => updateDockMode(event.target.value),
+            },
+            [
+              ["none", "不收起"],
+              ["half", "半隐"],
+              ["bar", "全收（边缘竖条）"],
+            ].map((opt) => h("option", { key: opt[0], value: opt[0] }, opt[1]))
+          ),
+          h("span", { className: "zm-set-inline-msg" }, "拖到屏幕左/右边缘松手时生效")
         )
       ),
       h(
