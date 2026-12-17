@@ -17,6 +17,9 @@ export const EN_I18N = {
   "保存并测试": "Save & Test",
   "退出登录": "Sign out",
   "清空缓存": "Clear cache",
+  "设置": "Settings",
+  "过滤广告推文": "Filter ads",
+  "关闭后刷新推荐可看到推广卡片": "Turn off to see promoted cards after refreshing",
   "恢复默认外观": "Reset appearance",
   "测试中…": "Testing…",
 

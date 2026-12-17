@@ -141,6 +141,7 @@ const DRAG_THRESHOLD_PX = 4;
 const DEFAULT_SETTINGS = {
   fontSize: 15,
   stealthTitle: "工作笔记",
+  filterAds: true,
   ball: { rx: 1, ry: 1 },
   panel: null,
   ballStyle: Object.assign({}, BALL_STYLE_DEFAULTS),
@@ -212,6 +213,7 @@ function normalizeSettings(raw) {
       typeof src.stealthTitle === "string" && src.stealthTitle.trim()
         ? src.stealthTitle.trim()
         : DEFAULT_SETTINGS.stealthTitle,
+    filterAds: src.filterAds !== false,
     ball: {
       rx: clampUnit(srcBall.rx, DEFAULT_SETTINGS.ball.rx),
       ry: clampUnit(srcBall.ry, DEFAULT_SETTINGS.ball.ry),
@@ -331,11 +333,13 @@ function pickThumb(target) {
   return "";
 }
 
-function parseItem(raw) {
+function parseItem(raw, options) {
   if (!raw || raw.type !== "feed") return null;
-  // 推荐流里的推广卡片（知+ 广告）顶层带 promotion_extra 字段，直接过滤掉
-  const promo = raw.promotion_extra;
-  if (promo != null && (typeof promo !== "string" || promo.trim() !== "")) return null;
+  // 推荐流里的推广卡片（知+ 广告）顶层带 promotion_extra 字段；默认过滤，可在设置里关闭
+  if (!options || options.filterAds !== false) {
+    const promo = raw.promotion_extra;
+    if (promo != null && (typeof promo !== "string" || promo.trim() !== "")) return null;
+  }
   const target = raw.target;
   if (!target || typeof target !== "object") return null;
   if (typeof target.content !== "string" || !target.content.trim()) return null;
@@ -357,7 +361,7 @@ function parseItem(raw) {
   };
 }
 
-function extractItems(json) {
+function extractItems(json, options) {
   const list =
     json && Array.isArray(json.dataV1)
       ? json.dataV1
@@ -367,7 +371,7 @@ function extractItems(json) {
   const out = [];
   const seen = new Set();
   for (const raw of list) {
-    const item = parseItem(raw);
+    const item = parseItem(raw, options);
     if (item && !seen.has(item.id)) {
       seen.add(item.id);
       out.push(item);
@@ -1207,7 +1211,7 @@ export default function activate(ctx) {
       setState({ loading: false, error: result.message, authNotice: authNotice });
       return;
     }
-    const items = extractItems(result.json);
+    const items = extractItems(result.json, { filterAds: state.settings.filterAds });
     if (items.length === 0) {
       setState({ loading: false, error: "没有拉到推荐内容，稍后再试试", authNotice: authNotice });
       return;
@@ -1238,7 +1242,7 @@ export default function activate(ctx) {
       setState({ loadingMore: false, loadMoreError: result.message, authNotice: authNotice || state.authNotice });
       return;
     }
-    const more = extractItems(result.json);
+    const more = extractItems(result.json, { filterAds: state.settings.filterAds });
     const existing = new Set(state.items.map((item) => item.id));
     const fresh = more.filter((item) => !existing.has(item.id));
     let nextUrl = extractNextUrl(result.json);
@@ -1405,6 +1409,26 @@ export default function activate(ctx) {
       lightbox: null,
     });
     await Promise.all([storageDelete("feed"), storageDelete("read")]);
+  }
+
+  // 切换「过滤广告推文」后清空当前推荐缓存，并按新规则重新拉取（面板开着就立即刷新）
+  async function resetFeedForFilterChange() {
+    feedSeq += 1;
+    setState({
+      items: [],
+      nextUrl: null,
+      view: "list",
+      currentId: null,
+      scrollTop: 0,
+      error: "",
+      loadMoreError: "",
+      authNotice: "",
+      loading: false,
+      loadingMore: false,
+      lightbox: null,
+    });
+    await storageDelete("feed");
+    if (state.open) void loadFresh();
   }
 
   async function copyText(text) {
@@ -1966,6 +1990,17 @@ export default function activate(ctx) {
         h(
           "div",
           { className: "zm-header-actions" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "zm-icon-btn",
+              title: "设置",
+              "aria-label": "设置",
+              onClick: () => ctx.ui.openSettings("settings"),
+            },
+            "⚙"
+          ),
           h(
             "button",
             {
@@ -3043,6 +3078,11 @@ export default function activate(ctx) {
       setCacheMessage("已清空推荐缓存和已读记录");
     };
 
+    const handleToggleFilterAds = (enabled) => {
+      applySettings({ filterAds: enabled });
+      void resetFeedForFilterChange();
+    };
+
     const updateBallStyle = (patch) => {
       setBallStyleMessage("");
       applySettings({ ballStyle: Object.assign({}, state.settings.ballStyle, patch) });
@@ -3287,6 +3327,22 @@ export default function activate(ctx) {
         "section",
         { className: "zm-set-section" },
         h("h3", { className: "zm-set-title" }, "通用"),
+        h(
+          "div",
+          { className: "zm-set-row zm-set-inline" },
+          h(
+            "label",
+            { className: "zm-set-check", htmlFor: "zm-filter-ads" },
+            h("input", {
+              id: "zm-filter-ads",
+              type: "checkbox",
+              checked: state.settings.filterAds !== false,
+              onChange: (event) => handleToggleFilterAds(event.target.checked),
+            }),
+            h("span", null, "过滤广告推文")
+          ),
+          h("span", { className: "zm-set-inline-msg" }, "关闭后刷新推荐可看到推广卡片")
+        ),
         h(
           "div",
           { className: "zm-set-row zm-set-inline" },
