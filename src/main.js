@@ -147,11 +147,13 @@ const PANEL_MAX_WIDTH = 720;
 const PANEL_MIN_HEIGHT = 360;
 const PANEL_GAP = 10;
 const DRAG_THRESHOLD_PX = 4;
+const DOCK_PEEK_PX = 14; // 靠边收缩后露在屏幕内的宽度
+const DOCK_TRIGGER_PX = 8; // 松手时距左右边缘多少像素内触发靠边收缩
 const DEFAULT_SETTINGS = {
   fontSize: 15,
   stealthTitle: "工作笔记",
   filterAds: true,
-  ball: { rx: 1, ry: 1 },
+  ball: { rx: 1, ry: 1, dock: null },
   panel: null,
   ballStyle: Object.assign({}, BALL_STYLE_DEFAULTS),
 };
@@ -226,6 +228,7 @@ function normalizeSettings(raw) {
     ball: {
       rx: clampUnit(srcBall.rx, DEFAULT_SETTINGS.ball.rx),
       ry: clampUnit(srcBall.ry, DEFAULT_SETTINGS.ball.ry),
+      dock: srcBall.dock === "left" || srcBall.dock === "right" ? srcBall.dock : null,
     },
     panel: normalizePanelRect(src.panel),
     ballStyle: normalizeBallStyle(src.ballStyle),
@@ -1503,8 +1506,13 @@ export default function activate(ctx) {
     const title = s.settings.stealthTitle || DEFAULT_SETTINGS.stealthTitle;
     const ballStyle = s.settings.ballStyle;
     const size = ballStyle.size;
+    const dock =
+      s.settings.ball.dock === "left" || s.settings.ball.dock === "right"
+        ? s.settings.ball.dock
+        : null;
     const pos = ballPx(s.settings.ball, vp, size);
     const [dragPos, setDragPos] = useState(null);
+    const [hovered, setHovered] = useState(false);
     const dragRef = useRef(null);
     const dragPosRef = useRef(null);
     const suppressClickRef = useRef(false);
@@ -1516,6 +1524,7 @@ export default function activate(ctx) {
 
     const onPointerDown = (event) => {
       if (event.button != null && event.button !== 0) return; // 只响应左键 / 触摸
+      if (dock) setHovered(true);
       const origin = dragPos || pos;
       dragRef.current = {
         pointerId: event.pointerId,
@@ -1567,16 +1576,30 @@ export default function activate(ctx) {
       if (!finalPos) return;
       const spanX = Math.max(0, vp.w - size - 2 * EDGE_GAP);
       const spanY = Math.max(0, vp.h - size - 2 * EDGE_GAP);
-      applySettings({
-        ball: {
-          rx: spanX > 0 ? Math.round(clamp((finalPos.x - EDGE_GAP) / spanX, 0, 1) * 1000) / 1000 : 0,
-          ry: spanY > 0 ? Math.round(clamp((finalPos.y - EDGE_GAP) / spanY, 0, 1) * 1000) / 1000 : 0,
-        },
-      });
+      const dockLeft = finalPos.x <= EDGE_GAP + DOCK_TRIGGER_PX;
+      const dockRight = finalPos.x >= vp.w - size - EDGE_GAP - DOCK_TRIGGER_PX;
+      const nextDock = dockLeft ? "left" : dockRight ? "right" : null;
+      const rx = dockLeft
+        ? 0
+        : dockRight
+          ? 1
+          : spanX > 0
+            ? Math.round(clamp((finalPos.x - EDGE_GAP) / spanX, 0, 1) * 1000) / 1000
+            : 0;
+      const ry = spanY > 0 ? Math.round(clamp((finalPos.y - EDGE_GAP) / spanY, 0, 1) * 1000) / 1000 : 0;
+      if (nextDock) setHovered(false);
+      applySettings({ ball: { rx: rx, ry: ry, dock: nextDock } });
     };
 
-    const left = dragPos ? dragPos.x : pos.x;
-    const top = dragPos ? dragPos.y : pos.y;
+    let renderPos = pos;
+    if (!dragPos && dock && !hovered) {
+      renderPos = {
+        x: dock === "left" ? DOCK_PEEK_PX - size : vp.w - DOCK_PEEK_PX,
+        y: pos.y,
+      };
+    }
+    const left = dragPos ? dragPos.x : renderPos.x;
+    const top = dragPos ? dragPos.y : renderPos.y;
 
     return h(
       "button",
@@ -1591,7 +1614,8 @@ export default function activate(ctx) {
           ballStyle.glow +
           " zm-shadow-" +
           ballStyle.shadow +
-          (dragPos ? " is-dragging" : ""),
+          (dragPos ? " is-dragging" : "") +
+          (dock ? " is-docked is-docked-" + dock : ""),
         title: title,
         "aria-label": title + "（可拖动）",
         style: {
@@ -1604,6 +1628,12 @@ export default function activate(ctx) {
         },
         onPointerDown: onPointerDown,
         onPointerMove: onPointerMove,
+        onPointerEnter: () => {
+          if (dock) setHovered(true);
+        },
+        onPointerLeave: () => {
+          setHovered(false);
+        },
         onPointerUp: (event) => finishDrag(event, true),
         onPointerCancel: (event) => finishDrag(event, false),
         onLostPointerCapture: (event) => {
@@ -1618,6 +1648,7 @@ export default function activate(ctx) {
           openPanel();
         },
       },
+      dock ? h("span", { className: "zm-dock-bridge", "aria-hidden": true }) : null,
       h("span", { className: "zm-ball-core", "aria-hidden": true }),
       h(
         "svg",

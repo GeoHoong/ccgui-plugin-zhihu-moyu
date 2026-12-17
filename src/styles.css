@@ -30,7 +30,7 @@
   appearance: none;
   overflow: visible;
   isolation: isolate;
-  transition: opacity 0.16s ease, transform 0.16s ease, color 0.16s ease;
+  transition: opacity 0.16s ease, transform 0.16s ease, color 0.16s ease, left 0.18s ease, top 0.18s ease;
   -webkit-tap-highlight-color: transparent;
 }
 /* 外圈柔光（颜色取强调色，强度由 zm-glow-* 控制） */
@@ -94,6 +94,11 @@
 }
 .zm-ball:hover { opacity: 1; color: rgba(51, 65, 85, 0.86); transform: translateY(-1px) scale(1.05); }
 .zm-ball:active, .zm-ball.is-dragging { cursor: grabbing; opacity: 1; transform: scale(1.08); }
+.zm-ball.is-dragging { transition: opacity 0.12s ease, transform 0.12s ease, color 0.12s ease; }
+/* 靠边收缩时补一段从球到屏幕边缘的隐形感应区，球滑出后鼠标仍算停在球上，避免来回抖动 */
+.zm-dock-bridge { position: absolute; top: 0; bottom: 0; width: 12px; display: block; pointer-events: auto; }
+.zm-ball.is-docked-left .zm-dock-bridge { left: -12px; }
+.zm-ball.is-docked-right .zm-dock-bridge { right: -12px; }
 .zm-ball:focus-visible { opacity: 1; }
 
 /* 边缘流光：关闭 / 速度 */
