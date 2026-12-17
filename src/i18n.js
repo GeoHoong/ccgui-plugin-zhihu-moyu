@@ -99,6 +99,8 @@ export const EN_I18N = {
   "← 返回": "← Back",
   "这篇文章已不在当前列表中": "This article is no longer in the current list",
   "正文暂时无法解析，请返回列表重试": "Unable to parse article content. Go back and retry.",
+  "发布于 {date}": "Published {date}",
+  "编辑于 {date}": "Edited {date}",
 
   // 图片预览
   "图片预览": "Image preview",

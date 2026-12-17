@@ -19,6 +19,7 @@ const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const REQUEST_TIMEOUT_MS = 20000;
 const FEED_CACHE_LIMIT = 30;
+const FEED_CACHE_VERSION = 2; // 缓存结构变更（v2 增加文章发布/编辑时间）后旧缓存自动丢弃重拉
 const READ_LIMIT = 200;
 const LIST_LOAD_MORE_PX = 240;
 const FONT_SIZES = [14, 15, 16, 17, 18];
@@ -345,6 +346,37 @@ function pickThumb(target) {
   return "";
 }
 
+function pickUnixSeconds(obj, keys) {
+  if (!obj || typeof obj !== "object") return 0;
+  for (const key of keys) {
+    const raw = obj[key];
+    if (raw == null || raw === "") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+  }
+  return 0;
+}
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function formatDate(seconds) {
+  const n = Number(seconds);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+}
+
+function formatDateTime(seconds) {
+  const n = Number(seconds);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return formatDate(n) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+}
+
 function parseItem(raw, options) {
   if (!raw || raw.type !== "feed") return null;
   // 推荐流里的推广卡片（知+ 广告）顶层带 promotion_extra 字段；默认过滤，可在设置里关闭
@@ -370,6 +402,9 @@ function parseItem(raw, options) {
     excerpt: String(target.excerpt || "").replace(/\s+/g, " ").trim(),
     thumbnail: pickThumb(target),
     contentHtml: target.content,
+    // 回答用 created_time/updated_time，文章/想法用 created/updated
+    createdAt: pickUnixSeconds(target, ["created_time", "created", "create_time", "published_time", "publish_time"]),
+    updatedAt: pickUnixSeconds(target, ["updated_time", "updated", "edit_time", "edited_time"]),
   };
 }
 
@@ -620,6 +655,8 @@ function toCachedItem(x) {
     excerpt: typeof x.excerpt === "string" ? x.excerpt : "",
     thumbnail: typeof x.thumbnail === "string" && /^https:\/\//i.test(x.thumbnail) ? x.thumbnail : "",
     contentHtml: contentHtml,
+    createdAt: Number(x.createdAt) > 0 ? Number(x.createdAt) : 0,
+    updatedAt: Number(x.updatedAt) > 0 ? Number(x.updatedAt) : 0,
   };
 }
 
@@ -1196,6 +1233,7 @@ export default function activate(ctx) {
       return;
     }
     void storageSet("feed", {
+      v: FEED_CACHE_VERSION,
       items: trimItems(state.items),
       nextUrl: state.nextUrl,
       mode: state.mode,
@@ -1314,7 +1352,7 @@ export default function activate(ctx) {
         rawRead.filter((x) => typeof x === "string" && x).slice(-READ_LIMIT)
       );
     }
-    if (rawFeed && typeof rawFeed === "object" && Array.isArray(rawFeed.items)) {
+    if (rawFeed && typeof rawFeed === "object" && rawFeed.v === FEED_CACHE_VERSION && Array.isArray(rawFeed.items)) {
       const items = rawFeed.items.map(toCachedItem).filter(Boolean);
       if (items.length > 0) {
         patch.items = items;
@@ -3048,7 +3086,21 @@ export default function activate(ctx) {
             item.author
           ),
           h("span", null, "赞同 " + formatCount(item.voteup)),
-          h("span", null, "评论 " + formatCount(item.comment))
+          h("span", null, "评论 " + formatCount(item.comment)),
+          item.createdAt
+            ? h(
+                "span",
+                { className: "zm-reader-time", title: formatDateTime(item.createdAt) },
+                "发布于 " + formatDate(item.createdAt)
+              )
+            : null,
+          item.updatedAt && (!item.createdAt || item.updatedAt - item.createdAt > 60)
+            ? h(
+                "span",
+                { className: "zm-reader-time", title: formatDateTime(item.updatedAt) },
+                "编辑于 " + formatDate(item.updatedAt)
+              )
+            : null
         ),
         html
           ? h("div", {
