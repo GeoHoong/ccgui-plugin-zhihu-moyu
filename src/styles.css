@@ -217,6 +217,7 @@
   cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
+.zm-icon-svg { display: block; width: 15px; height: 15px; flex-shrink: 0; }
 .zm-icon-btn:hover:not(:disabled) {
   background: var(--color-background-tertiary-hover, rgba(128, 128, 128, 0.1));
   color: var(--color-text-primary, #18181b);
