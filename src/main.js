@@ -333,6 +333,9 @@ function pickThumb(target) {
 
 function parseItem(raw) {
   if (!raw || raw.type !== "feed") return null;
+  // 推荐流里的推广卡片（知+ 广告）顶层带 promotion_extra 字段，直接过滤掉
+  const promo = raw.promotion_extra;
+  if (promo != null && (typeof promo !== "string" || promo.trim() !== "")) return null;
   const target = raw.target;
   if (!target || typeof target !== "object") return null;
   if (typeof target.content !== "string" || !target.content.trim()) return null;
