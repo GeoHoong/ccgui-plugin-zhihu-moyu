@@ -26,8 +26,9 @@ export const EN_I18N = {
   // 登录与设置页
   "插件没有内置浏览器，登录需要在浏览器里完成：先在浏览器登录 zhihu.com，按 F12 打开开发者工具 → Network（网络）→ 点任意一条 zhihu.com 请求 → 复制请求头里 Cookie 的整串内容，粘到下面。登录后推荐会按你的账号兴趣生成；不填或失效时自动使用匿名推荐。":
     "Plugins cannot embed a browser, so sign in from your own browser: open zhihu.com, press F12 → Network, click any zhihu.com request, copy the whole Cookie request header, and paste it below. Signed-in recommendations follow your account interests; leave it empty or let it expire to fall back to anonymous recommendations.",
-  "Cookie 等同账号凭据，只保存在本机插件存储并只发送给 api.zhihu.com；公用电脑请勿填写，用完点「退出登录」清除。":
-    "A Cookie is an account credential. It is stored only in this plugin's local storage and sent only to api.zhihu.com. Do not enter it on a shared computer; click \"Sign out\" to clear it when done.",
+  "Cookie 等同账号凭据，仅保存在本次运行的内存中（不写入插件存储，退出插件或重启后自动失效），且只发送给 api.zhihu.com；公用电脑请用完点「退出登录」清除。":
+    "A Cookie is an account credential. It is kept only in memory for this session (never written to plugin storage; cleared when the app exits or restarts) and sent only to api.zhihu.com. On a shared computer, click \"Sign out\" when done to clear it.",
+  "已登录": "Signed in",
   "粘贴 Cookie（至少包含 z_c0）": "Paste Cookie (must include z_c0)",
   "未登录 · 当前为匿名推荐": "Not signed in · using anonymous recommendations",
   "已登录：{name}": "Signed in: {name}",
@@ -84,6 +85,15 @@ export const EN_I18N = {
   "{title}（可拖动）": "{title} (draggable)",
   "刷新推荐": "Refresh recommendations",
   "刷新": "Refresh",
+  "搜索": "Search",
+  "搜索知乎": "Search Zhihu",
+  "搜索知乎回答和文章": "Search Zhihu answers and posts",
+  "输入关键词搜索知乎回答和文章": "Type keywords to search Zhihu answers and posts",
+  "搜索中…": "Searching…",
+  "没有找到相关内容": "No matching results",
+  "搜索需要先登录知乎：请在设置里粘贴 Cookie": "Sign in to search Zhihu: paste your Zhihu Cookie in settings",
+  "无法搜索：登录 Cookie 可能已失效，请在设置里更新后重试": "Search failed: your login Cookie may have expired. Update it in settings and retry.",
+  "返回": "Back",
   "收起（Esc）": "Collapse (Esc)",
   "收起": "Collapse",
   "拖动调整大小": "Drag to resize",

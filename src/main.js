@@ -7,7 +7,11 @@ const RECOMMEND_ENDPOINT = "https://api.zhihu.com/topstory/recommend";
 const RECOMMEND_FIRST_URL = RECOMMEND_ENDPOINT + "?limit=10";
 const ME_URL = "https://api.zhihu.com/me";
 const COMMENTS_URL_PREFIX = "https://api.zhihu.com/answers/";
+const ARTICLE_COMMENTS_URL_PREFIX = "https://api.zhihu.com/articles/";
 const CHILD_COMMENTS_URL_PREFIX = "https://api.zhihu.com/comments/";
+const SEARCH_ENDPOINT = "https://api.zhihu.com/search_v3";
+const SEARCH_PAGE_SIZE = 20;
+const SEARCH_URL_PREFIX = SEARCH_ENDPOINT + "?";
 const MEMBER_URL_PREFIX = "https://www.zhihu.com/api/v4/members/";
 const MEMBER_INCLUDE =
   "include=name,headline,description,avatar_url,avatar_url_template,url_token,answer_count,articles_count,follower_count,voteup_count,is_org";
@@ -42,6 +46,7 @@ const UI_ICON_PATHS = {
   ],
   refresh: ["M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"],
   collapse: ["M5 12h14"],
+  search: ["M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0z", "M21 21l-4.35-4.35"],
 };
 const BALL_ACCENT_PRESETS = [
   { label: "浅蓝", hex: "#60a5fa" },
@@ -322,6 +327,25 @@ function isAllowedFeedUrl(url) {
   return typeof url === "string" && url.indexOf(RECOMMEND_ENDPOINT + "?") === 0;
 }
 
+function buildSearchUrl(query, offset) {
+  return (
+    SEARCH_ENDPOINT +
+    "?t=general&q=" +
+    encodeURIComponent(query) +
+    "&correction=1&limit=" +
+    SEARCH_PAGE_SIZE +
+    "&offset=" +
+    offset +
+    "&lc_idx=" +
+    offset +
+    "&show_all_topics=0"
+  );
+}
+
+function isAllowedSearchUrl(url) {
+  return typeof url === "string" && url.indexOf(SEARCH_URL_PREFIX) === 0;
+}
+
 let COUNT_LOCALE = "zh";
 
 function formatCount(n) {
@@ -401,6 +425,7 @@ function parseItem(raw, options) {
   const title = String(question.title || target.title || "").trim();
   return {
     id: id,
+    kind: target.type === "article" ? "article" : "answer",
     questionTitle: title || "（无标题）",
     author: String(author.name || "").trim() || "匿名用户",
     headline: String(author.headline || "").trim(),
@@ -413,6 +438,112 @@ function parseItem(raw, options) {
     createdAt: pickUnixSeconds(target, ["created_time", "created", "create_time", "published_time", "publish_time"]),
     updatedAt: pickUnixSeconds(target, ["updated_time", "updated", "edit_time", "edited_time"]),
   };
+}
+
+function stripHighlightText(value) {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function rawSearchList(json) {
+  if (!json || typeof json !== "object") return [];
+  if (Array.isArray(json.data)) return json.data;
+  if (Array.isArray(json.dataV1)) return json.dataV1;
+  if (Array.isArray(json.items)) return json.items;
+  return [];
+}
+
+function hasPromoMarker(raw) {
+  if (!raw || typeof raw !== "object") return false;
+  const promo = raw.promotion_extra;
+  return promo != null && (typeof promo !== "string" || promo.trim() !== "");
+}
+
+function parseSearchItem(raw, options) {
+  if (!raw || typeof raw !== "object") return null;
+  if (!options || options.filterAds !== false) {
+    if (hasPromoMarker(raw)) return null;
+  }
+  const rawType = String(raw.type || "").toLowerCase();
+  if (rawType === "ad" || rawType === "ads" || rawType === "advert" || raw.is_ad === true) return null;
+  const obj =
+    raw.object && typeof raw.object === "object"
+      ? raw.object
+      : raw.target && typeof raw.target === "object"
+        ? raw.target
+        : raw.highlight && typeof raw.highlight === "object" && raw.highlight.object && typeof raw.highlight.object === "object"
+          ? raw.highlight.object
+          : null;
+  if (!obj) return null;
+  if (!options || options.filterAds !== false) {
+    if (hasPromoMarker(obj)) return null;
+  }
+  const objType = String(obj.type || "").toLowerCase();
+  const kind = objType === "article" ? "article" : objType === "answer" ? "answer" : "";
+  if (!kind) return null;
+  const content = typeof obj.content === "string" ? obj.content : "";
+  if (!content.trim()) return null;
+  const id = obj.id != null ? String(obj.id) : "";
+  if (!id) return null;
+  const highlight = raw.highlight && typeof raw.highlight === "object" ? raw.highlight : {};
+  const rawAuthor = obj.author && typeof obj.author === "object" ? obj.author : {};
+  const author = rawAuthor.member && typeof rawAuthor.member === "object" ? rawAuthor.member : rawAuthor;
+  const question = obj.question && typeof obj.question === "object" ? obj.question : {};
+  const title =
+    stripHighlightText(highlight.title) ||
+    String(question.title || obj.title || "").trim() ||
+    "（无标题）";
+  const excerpt =
+    stripHighlightText(highlight.description) ||
+    String(obj.excerpt || "").replace(/\s+/g, " ").trim();
+  return {
+    id: id,
+    kind: kind,
+    questionTitle: title,
+    author: String(author.name || "").trim() || "匿名用户",
+    headline: String(author.headline || "").trim(),
+    voteup: Number(obj.voteup_count) || 0,
+    comment: Number(obj.comment_count) || 0,
+    excerpt: excerpt,
+    thumbnail: pickThumb(obj),
+    contentHtml: content,
+    createdAt: pickUnixSeconds(obj, ["created_time", "created", "create_time", "published_time", "publish_time"]),
+    updatedAt: pickUnixSeconds(obj, ["updated_time", "updated", "edit_time", "edited_time"]),
+  };
+}
+
+function extractSearchItems(json, options) {
+  const list = rawSearchList(json);
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    const item = parseSearchItem(raw, options);
+    if (item && !seen.has(item.id)) {
+      seen.add(item.id);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function extractSearchNextUrl(json, query, offset, rawCount) {
+  const paging = json && json.paging;
+  if (paging) {
+    if (paging.is_end === true) return null;
+    if (typeof paging.next === "string" && isAllowedSearchUrl(paging.next)) return paging.next;
+  }
+  if (!rawCount || rawCount <= 0) return null;
+  // 服务端没给可用 next 时按 offset 兜底翻页；返回空页或没有新结果时由调用方停止
+  return buildSearchUrl(query, offset + rawCount);
 }
 
 function extractItems(json, options) {
@@ -653,6 +784,7 @@ function toCachedItem(x) {
   if (!id || !contentHtml) return null;
   return {
     id: id,
+    kind: x.kind === "article" ? "article" : "answer",
     questionTitle:
       typeof x.questionTitle === "string" && x.questionTitle ? x.questionTitle : "（无标题）",
     author: typeof x.author === "string" && x.author ? x.author : "匿名用户",
@@ -660,7 +792,7 @@ function toCachedItem(x) {
     voteup: Number(x.voteup) || 0,
     comment: Number(x.comment) || 0,
     excerpt: typeof x.excerpt === "string" ? x.excerpt : "",
-    thumbnail: typeof x.thumbnail === "string" && /^https:\/\//i.test(x.thumbnail) ? x.thumbnail : "",
+    thumbnail: typeof x.thumbnail === "string" && isZhimgHttpsUrl(x.thumbnail) ? x.thumbnail : "",
     contentHtml: contentHtml,
     createdAt: Number(x.createdAt) > 0 ? Number(x.createdAt) : 0,
     updatedAt: Number(x.updatedAt) > 0 ? Number(x.updatedAt) : 0,
@@ -670,8 +802,9 @@ function toCachedItem(x) {
 // ── 正文 HTML 清洗（白名单 + 去属性 + <a> 降级为纯文本） ────────────────────
 
 const ALLOWED_TAGS = new Set([
-  "P", "DIV", "SPAN", "BR", "HR", "STRONG", "B", "EM", "I", "U", "S",
+  "P", "DIV", "SPAN", "BR", "HR", "STRONG", "B", "EM", "I", "U", "S", "DEL", "INS", "MARK",
   "BLOCKQUOTE", "H1", "H2", "H3", "H4", "UL", "OL", "LI",
+  "PRE", "CODE", "KBD", "SAMP",
   "FIGURE", "FIGCAPTION", "IMG", "TABLE", "THEAD", "TBODY", "TR", "TD", "TH", "SUP", "SUB",
 ]);
 
@@ -726,10 +859,19 @@ function sanitizeArticleHtml(html, options) {
         continue;
       }
       if (tag === "IMG") {
-        const src = child.getAttribute("src") || "";
+        // 知乎部分图片使用懒加载字段，真实地址可能在 data-original / data-actualsrc / data-src
+        const src =
+          [
+            child.getAttribute("data-original"),
+            child.getAttribute("data-actualsrc"),
+            child.getAttribute("data-src"),
+            child.getAttribute("src"),
+          ]
+            .map((value) => (typeof value === "string" ? value.trim() : ""))
+            .find((value) => isZhimgHttpsUrl(value)) || "";
         const alt = child.getAttribute("alt") || "";
         for (const attr of Array.from(child.attributes)) child.removeAttribute(attr.name);
-        if (!isZhimgHttpsUrl(src)) {
+        if (!src) {
           if (child.parentNode) child.parentNode.removeChild(child);
           continue;
         }
@@ -818,6 +960,7 @@ export default function activate(ctx) {
   const useEffect = ctx.react.useEffect;
   const useLayoutEffect = ctx.react.useLayoutEffect || ctx.react.useEffect;
   const useRef = ctx.react.useRef;
+  const useMemo = ctx.react.useMemo || ((fn) => fn());
 
   // ── i18n（en / zh-CN）────────────────────────────────────────────────────
   // 资源通过 ctx.i18n.addBundle 注册；组件树上的文案由 h 包装器统一走 translateText，
@@ -929,8 +1072,19 @@ export default function activate(ctx) {
     settings: normalizeSettings(null),
     auth: null, // { cookie, userName, updatedAt }
     lightbox: null, // { src, alt } | null
+    readerSource: "feed", // "feed" | "search"
+    searchOpen: false,
+    searchQuery: "",
+    searchItems: [],
+    searchNextUrl: null,
+    searchOffset: 0,
+    searchLoading: false,
+    searchLoadingMore: false,
+    searchError: "",
+    searchNeedLogin: false,
   };
   const listeners = new Set();
+  let searchSeq = 0;
 
   function notify() {
     for (const fn of Array.from(listeners)) {
@@ -1079,9 +1233,10 @@ export default function activate(ctx) {
   }
 
   // 评论：匿名不可见（403 need_login），必须带有效 Cookie
-  async function fetchComments(answerId, offset) {
+  async function fetchComments(answerId, offset, kind) {
+    const prefix = kind === "article" ? ARTICLE_COMMENTS_URL_PREFIX : COMMENTS_URL_PREFIX;
     const url =
-      COMMENTS_URL_PREFIX +
+      prefix +
       encodeURIComponent(answerId) +
       "/comments?limit=" +
       COMMENT_PAGE_SIZE +
@@ -1103,6 +1258,118 @@ export default function activate(ctx) {
       };
     }
     return result;
+  }
+
+  // 搜索：匿名不可用（403 need_login），必须带有效 Cookie
+  async function fetchSearchPage(url) {
+    const cookie = state.auth && state.auth.cookie ? state.auth.cookie : "";
+    if (!cookie) {
+      return {
+        ok: false,
+        needLogin: true,
+        status: 0,
+        message: "搜索需要先登录知乎：请在设置里粘贴 Cookie",
+      };
+    }
+    const result = await requestJson(url, cookie);
+    if (result.ok) return result;
+    if (result.needLogin || result.status === 401) {
+      return {
+        ok: false,
+        needLogin: true,
+        status: result.status,
+        message: cookie
+          ? "无法搜索：登录 Cookie 可能已失效，请在设置里更新后重试"
+          : "搜索需要先登录知乎：请在设置里粘贴 Cookie",
+      };
+    }
+    return result;
+  }
+
+  async function runSearch(rawQuery) {
+    const query = String(rawQuery || "").replace(/\s+/g, " ").trim();
+    if (!query) return;
+    const seq = ++searchSeq;
+    const cookie = state.auth && state.auth.cookie ? state.auth.cookie : "";
+    if (!cookie) {
+      setState({
+        searchQuery: query,
+        searchItems: [],
+        searchNextUrl: null,
+        searchOffset: 0,
+        searchLoading: false,
+        searchLoadingMore: false,
+        searchError: "搜索需要先登录知乎：请在设置里粘贴 Cookie",
+        searchNeedLogin: true,
+      });
+      return;
+    }
+    setState({
+      searchQuery: query,
+      searchItems: [],
+      searchNextUrl: null,
+      searchOffset: 0,
+      searchLoading: true,
+      searchLoadingMore: false,
+      searchError: "",
+      searchNeedLogin: false,
+    });
+    const result = await fetchSearchPage(buildSearchUrl(query, 0));
+    if (seq !== searchSeq) return;
+    if (!result.ok) {
+      setState({
+        searchLoading: false,
+        searchError: result.message,
+        searchNeedLogin: !!result.needLogin,
+      });
+      return;
+    }
+    const rawList = rawSearchList(result.json);
+    const items = extractSearchItems(result.json, { filterAds: state.settings.filterAds });
+    setState({
+      searchLoading: false,
+      searchItems: items,
+      searchOffset: rawList.length,
+      searchNextUrl: extractSearchNextUrl(result.json, query, 0, rawList.length),
+      searchError: "",
+      searchNeedLogin: false,
+    });
+  }
+
+  async function loadSearchMore() {
+    if (state.searchLoading || state.searchLoadingMore || !state.searchNextUrl) return;
+    const seq = searchSeq;
+    const requestedUrl = state.searchNextUrl;
+    const offset = state.searchOffset;
+    const query = state.searchQuery;
+    setState({ searchLoadingMore: true, searchError: "", searchNeedLogin: false });
+    const result = await fetchSearchPage(requestedUrl);
+    if (seq !== searchSeq) return;
+    if (!result.ok) {
+      setState({
+        searchLoadingMore: false,
+        searchError: result.message,
+        searchNeedLogin: !!result.needLogin,
+      });
+      return;
+    }
+    const rawList = rawSearchList(result.json);
+    const more = extractSearchItems(result.json, { filterAds: state.settings.filterAds });
+    const seen = new Set(state.searchItems.map((item) => item.id));
+    const fresh = more.filter((item) => !seen.has(item.id));
+    let nextUrl = extractSearchNextUrl(result.json, query, offset, rawList.length);
+    if (rawList.length === 0 || nextUrl === requestedUrl) nextUrl = null;
+    const pagingNext = result.json && result.json.paging ? result.json.paging.next : null;
+    const hasServerNext = typeof pagingNext === "string" && isAllowedSearchUrl(pagingNext);
+    if (!hasServerNext && fresh.length === 0) nextUrl = null;
+    setState({
+      searchLoadingMore: false,
+      searchItems: fresh.length ? state.searchItems.concat(fresh) : state.searchItems,
+      searchOffset: offset + rawList.length,
+      searchNextUrl: nextUrl,
+      searchError: "",
+      searchNeedLogin: false,
+    });
   }
 
   // 某条评论的回复（子评论）
@@ -1260,8 +1527,21 @@ export default function activate(ctx) {
   async function loadFresh() {
     if (state.loading) return;
     const seq = ++feedSeq;
-    // 新一轮刷新会作废进行中的「加载更多」（feedSeq 变化后其结果被丢弃），这里同步复位 loadingMore
-    setState({ loading: true, loadingMore: false, error: "", loadMoreError: "", authNotice: "", lightbox: null });
+    // 新一轮刷新会作废进行中的「加载更多」和搜索（feedSeq / searchSeq 变化后结果被丢弃）
+    searchSeq += 1;
+    setState({
+      loading: true,
+      loadingMore: false,
+      error: "",
+      loadMoreError: "",
+      authNotice: "",
+      lightbox: null,
+      searchOpen: false,
+      searchLoading: false,
+      searchLoadingMore: false,
+      searchError: "",
+      searchNeedLogin: false,
+    });
     const { result, mode, authNotice } = await fetchFeedPage(RECOMMEND_FIRST_URL);
     if (seq !== feedSeq) return;
     if (!result.ok) {
@@ -1326,34 +1606,55 @@ export default function activate(ctx) {
     void storageSet("read", arr);
   }
 
-  function openReader(id) {
-    const item = state.items.find((x) => x.id === id);
+  function openReader(id, source) {
+    const src = source === "search" ? "search" : "feed";
+    const list = src === "search" ? state.searchItems : state.items;
+    const item = list.find((x) => x.id === id);
     if (!item) return;
     markRead(id);
-    setState({ view: "reader", currentId: id });
-    persistFeed();
+    setState({ view: "reader", currentId: id, readerSource: src });
+    if (src === "feed") persistFeed();
   }
 
   function closeReader() {
     setState({ view: "list", currentId: null });
   }
 
+  function openSearch() {
+    setState({ searchOpen: true, view: "list", currentId: null, lightbox: null });
+  }
+
+  function closeSearch() {
+    searchSeq += 1;
+    const patch = {
+      searchOpen: false,
+      searchLoading: false,
+      searchLoadingMore: false,
+      searchError: "",
+      searchNeedLogin: false,
+    };
+    if (state.searchLoading || state.searchLoadingMore) {
+      Object.assign(patch, {
+        searchQuery: "",
+        searchItems: [],
+        searchNextUrl: null,
+        searchOffset: 0,
+      });
+    }
+    setState(patch);
+  }
+
   async function init() {
-    const [rawSettings, rawAuth, rawFeed, rawRead] = await Promise.all([
+    // 安全：Cookie 只保存在本次运行内存中；旧版本曾把完整 Cookie 明文写入 storage("auth")，
+    // 启动时一律清掉历史遗留数据，绝不从普通存储恢复登录凭据。
+    const [rawSettings, rawFeed, rawRead] = await Promise.all([
       storageGet("settings"),
-      storageGet("auth"),
       storageGet("feed"),
       storageGet("read"),
+      storageDelete("auth"),
     ]);
     const patch = { hydrated: true };
     if (rawSettings) patch.settings = normalizeSettings(rawSettings);
-    if (rawAuth && typeof rawAuth === "object" && typeof rawAuth.cookie === "string" && rawAuth.cookie.trim()) {
-      patch.auth = {
-        cookie: rawAuth.cookie.trim(),
-        userName: typeof rawAuth.userName === "string" ? rawAuth.userName : "",
-        updatedAt: Number(rawAuth.updatedAt) || 0,
-      };
-    }
     if (Array.isArray(rawRead)) {
       patch.readIds = new Set(
         rawRead.filter((x) => typeof x === "string" && x).slice(-READ_LIMIT)
@@ -1406,6 +1707,7 @@ export default function activate(ctx) {
 
   async function resetFeedForAuthChange() {
     feedSeq += 1;
+    searchSeq += 1;
     setState({
       items: [],
       nextUrl: null,
@@ -1420,36 +1722,47 @@ export default function activate(ctx) {
       loadingMore: false,
       readIds: new Set(),
       lightbox: null,
+      searchItems: [],
+      searchNextUrl: null,
+      searchOffset: 0,
+      searchLoading: false,
+      searchLoadingMore: false,
+      searchError: "",
+      searchNeedLogin: false,
+      searchQuery: "",
+      searchOpen: false,
     });
     await Promise.all([storageDelete("feed"), storageDelete("read")]);
     if (state.open) void loadFresh();
   }
 
   async function saveCookie(cookieRaw) {
-    const cookie = String(cookieRaw || "").trim();
+    // Cookie 属于账号凭据：先验证，只有验证成功才保留在本次运行的内存中；不写入普通插件存储。
+    const cookie = String(cookieRaw || "").replace(/[\r\n]+/g, "").trim();
+    if (!cookie) return { ok: false, status: 0, message: "请先粘贴浏览器里的 Cookie" };
     const test = await testLogin(cookie);
-    const prev = state.auth;
-    const nextAuth = {
+    if (!test.ok) return test;
+    state.auth = {
       cookie: cookie,
-      userName: test.ok ? test.name : prev && prev.cookie === cookie ? prev.userName : "",
+      userName: test.name || "",
       updatedAt: Date.now(),
     };
-    state.auth = nextAuth;
     notify();
-    await storageSet("auth", nextAuth);
-    if (test.ok) await resetFeedForAuthChange();
+    await resetFeedForAuthChange();
     return test;
   }
 
   async function logout() {
     state.auth = null;
     notify();
+    // 清理内存会话及旧版本可能遗留的明文 auth 存储；重启后不会恢复旧凭据
     await storageDelete("auth");
     await resetFeedForAuthChange();
   }
 
   async function clearCache() {
     feedSeq += 1;
+    searchSeq += 1;
     setState({
       items: [],
       nextUrl: null,
@@ -1464,6 +1777,15 @@ export default function activate(ctx) {
       loadingMore: false,
       readIds: new Set(),
       lightbox: null,
+      searchOpen: false,
+      searchQuery: "",
+      searchItems: [],
+      searchNextUrl: null,
+      searchOffset: 0,
+      searchLoading: false,
+      searchLoadingMore: false,
+      searchError: "",
+      searchNeedLogin: false,
     });
     await Promise.all([storageDelete("feed"), storageDelete("read")]);
   }
@@ -1471,6 +1793,7 @@ export default function activate(ctx) {
   // 切换「过滤广告推文」后清空当前推荐缓存，并按新规则重新拉取（面板开着就立即刷新）
   async function resetFeedForFilterChange() {
     feedSeq += 1;
+    searchSeq += 1;
     setState({
       items: [],
       nextUrl: null,
@@ -1483,6 +1806,11 @@ export default function activate(ctx) {
       loading: false,
       loadingMore: false,
       lightbox: null,
+      searchOpen: false,
+      searchLoading: false,
+      searchLoadingMore: false,
+      searchError: "",
+      searchNeedLogin: false,
     });
     await storageDelete("feed");
     if (state.open) void loadFresh();
@@ -1696,6 +2024,12 @@ export default function activate(ctx) {
         onPointerLeave: () => {
           setHovered(false);
         },
+        onFocus: () => {
+          if (dock) setHovered(true);
+        },
+        onBlur: () => {
+          setHovered(false);
+        },
         onPointerUp: (event) => finishDrag(event, true),
         onPointerCancel: (event) => finishDrag(event, false),
         onLostPointerCapture: (event) => {
@@ -1734,7 +2068,7 @@ export default function activate(ctx) {
   }
 
   function openLightbox(src, alt) {
-    if (typeof src !== "string" || !/^https:\/\//i.test(src)) return;
+    if (!isZhimgHttpsUrl(src)) return;
     setState({ lightbox: { src: src, alt: typeof alt === "string" ? alt : "" } });
   }
 
@@ -1748,7 +2082,7 @@ export default function activate(ctx) {
     if (!target || !target.tagName) return;
     if (String(target.tagName).toUpperCase() !== "IMG") return;
     const src = target.getAttribute("src") || "";
-    if (!/^https:\/\//i.test(src)) return;
+    if (!isZhimgHttpsUrl(src)) return;
     openLightbox(src, target.getAttribute("alt") || "");
   }
 
@@ -1956,7 +2290,11 @@ export default function activate(ctx) {
     const s = useStore();
     const title = s.settings.stealthTitle || DEFAULT_SETTINGS.stealthTitle;
     const readerItem =
-      s.view === "reader" ? s.items.find((item) => item.id === s.currentId) || null : null;
+      s.view === "reader"
+        ? (s.readerSource === "search" ? s.searchItems : s.items).find(
+            (item) => item.id === s.currentId
+          ) || null
+        : null;
     const baseRect = resolvePanel(s.settings.panel, s.settings.ball, vp, s.settings.ballStyle.size);
     const [liveRect, setLiveRect] = useState(null);
     const [activeGesture, setActiveGesture] = useState(null);
@@ -2115,6 +2453,17 @@ export default function activate(ctx) {
             "button",
             {
               type: "button",
+              className: "zm-icon-btn" + (s.searchOpen && s.view !== "reader" ? " is-active" : ""),
+              title: "搜索",
+              "aria-label": "搜索",
+              onClick: openSearch,
+            },
+            h(HeaderIcon, { name: "search" })
+          ),
+          h(
+            "button",
+            {
+              type: "button",
               className: "zm-icon-btn",
               title: "设置",
               "aria-label": "设置",
@@ -2180,7 +2529,9 @@ export default function activate(ctx) {
             item: readerItem,
             fontSize: s.settings.fontSize,
           })
-        : h(FeedList),
+        : s.searchOpen
+          ? h(SearchView)
+          : h(FeedList),
       h("div", {
         className: "zm-resize zm-resize-tl",
         title: "拖动调整大小",
@@ -2205,13 +2556,14 @@ export default function activate(ctx) {
     );
   }
 
-  function FeedCard({ item, read }) {
+  function FeedCard({ item, read, source }) {
+    const thumbnail = isZhimgHttpsUrl(item.thumbnail) ? item.thumbnail : "";
     return h(
       "button",
       {
         type: "button",
         className: "zm-card" + (read ? " is-read" : ""),
-        onClick: () => openReader(item.id),
+        onClick: () => openReader(item.id, source || "feed"),
       },
       h(
         "div",
@@ -2226,10 +2578,10 @@ export default function activate(ctx) {
           h("span", null, "评论 " + formatCount(item.comment))
         )
       ),
-      item.thumbnail
+      thumbnail
         ? h("img", {
             className: "zm-card-thumb",
-            src: item.thumbnail,
+            src: thumbnail,
             alt: "",
             loading: "lazy",
             referrerPolicy: "no-referrer",
@@ -2358,21 +2710,200 @@ export default function activate(ctx) {
     return h("div", { className: "zm-content" }, body);
   }
 
+  function SearchView() {
+    const s = useStore();
+    const [input, setInput] = useState(s.searchQuery || "");
+    const inputRef = useRef(null);
+    useEffect(() => {
+      if (inputRef.current) {
+        try {
+          inputRef.current.focus();
+        } catch (e) {
+          /* 忽略聚焦失败 */
+        }
+      }
+    }, []);
+    const submit = () => {
+      const q = input.trim();
+      if (!q || s.searchLoading) return;
+      void runSearch(q);
+    };
+    const items = s.searchItems;
+    const empty = items.length === 0;
+    let body;
+    if (s.searchLoading) {
+      body = h("div", { className: "zm-state" }, "搜索中…");
+    } else if (!s.searchQuery) {
+      body = h("div", { className: "zm-state" }, "输入关键词搜索知乎回答和文章");
+    } else if (empty && s.searchError) {
+      body = h(
+        "div",
+        { className: "zm-state" },
+        h("div", { className: "zm-state-text" }, s.searchError),
+        h(
+          "div",
+          { className: "zm-state-actions" },
+          s.searchNeedLogin
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "zm-btn zm-btn-primary",
+                  onClick: () => ctx.ui.openSettings("settings"),
+                },
+                "去设置登录"
+              )
+            : null,
+          h(
+            "button",
+            {
+              type: "button",
+              className: "zm-btn",
+              onClick: submit,
+            },
+            "重试"
+          )
+        )
+      );
+    } else if (empty) {
+      body = h("div", { className: "zm-state" }, "没有找到相关内容");
+    } else {
+      body = h(
+        "div",
+        {
+          className: "zm-list",
+          onScroll: (event) => {
+            const el = event.currentTarget;
+            if (!s.searchNextUrl || s.searchLoading || s.searchLoadingMore) return;
+            if (el.scrollHeight - el.scrollTop - el.clientHeight < LIST_LOAD_MORE_PX) {
+              void loadSearchMore();
+            }
+          },
+        },
+        items.map((item) =>
+          h(FeedCard, {
+            key: item.id,
+            item: item,
+            read: s.readIds.has(item.id),
+            source: "search",
+          })
+        ),
+        h(
+          "div",
+          { className: "zm-list-footer" },
+          s.searchLoadingMore
+            ? h("span", { className: "zm-footer-text" }, "加载中…")
+            : s.searchError
+              ? [
+                  h("span", { key: "err", className: "zm-footer-text" }, s.searchError),
+                  s.searchNeedLogin
+                    ? h(
+                        "button",
+                        {
+                          key: "settings",
+                          type: "button",
+                          className: "zm-link-btn",
+                          onClick: () => ctx.ui.openSettings("settings"),
+                        },
+                        "去设置登录"
+                      )
+                    : h(
+                        "button",
+                        {
+                          key: "retry",
+                          type: "button",
+                          className: "zm-link-btn",
+                          onClick: () => {
+                            void loadSearchMore();
+                          },
+                        },
+                        "重试"
+                      ),
+                ]
+              : s.searchNextUrl
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "zm-link-btn",
+                      onClick: () => {
+                        void loadSearchMore();
+                      },
+                    },
+                    "加载更多"
+                  )
+                : h("span", { className: "zm-footer-text" }, "没有更多了")
+        )
+      );
+    }
+    return h(
+      "div",
+      { className: "zm-search" },
+      h(
+        "div",
+        { className: "zm-search-bar" },
+        h("input", {
+          ref: inputRef,
+          type: "search",
+          className: "zm-input zm-search-input",
+          placeholder: "搜索知乎回答和文章",
+          "aria-label": "搜索知乎",
+          value: input,
+          onChange: (event) => setInput(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === "Enter") {
+              if (
+                event.isComposing ||
+                (event.nativeEvent && event.nativeEvent.isComposing) ||
+                event.keyCode === 229
+              ) {
+                return;
+              }
+              event.preventDefault();
+              submit();
+            }
+          },
+        }),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "zm-btn zm-btn-primary zm-search-btn",
+            disabled: s.searchLoading || !input.trim(),
+            onClick: submit,
+          },
+          s.searchLoading ? "搜索中…" : "搜索"
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "zm-btn zm-search-btn",
+            onClick: closeSearch,
+          },
+          "返回"
+        )
+      ),
+      body
+    );
+  }
+
   function Avatar({ src, name, size }) {
+    const safeSrc = isZhimgHttpsUrl(src) ? src : "";
     const [failed, setFailed] = useState(false);
     const className = "zm-avatar" + (size === "sm" ? " zm-avatar-sm" : size === "lg" ? " zm-avatar-lg" : "");
     const initial = (name || "?").trim().charAt(0) || "?";
     useEffect(() => {
       setFailed(false);
-    }, [src]);
+    }, [safeSrc]);
     return h(
       "span",
       { className: className, "aria-hidden": true },
-      !src || failed ? h("span", { className: "zm-avatar-fallback" }, initial) : null,
-      src && !failed
+      !safeSrc || failed ? h("span", { className: "zm-avatar-fallback" }, initial) : null,
+      safeSrc && !failed
         ? h("img", {
             className: "zm-avatar-img",
-            src: src,
+            src: safeSrc,
             alt: "",
             loading: "lazy",
             referrerPolicy: "no-referrer",
@@ -2487,10 +3018,13 @@ export default function activate(ctx) {
       error: "",
       needLogin: false,
     });
-    let html = injectEmojiIntoHtml(
-      sanitizeArticleHtml(comment.contentHtml, { imageLinks: true, imageAlt: t("评论图片") })
-    );
-    if (html.indexOf("zm-comment-inline-image") !== -1) html = html.replace(/\[图片\]/g, "");
+    const html = useMemo(() => {
+      let out = injectEmojiIntoHtml(
+        sanitizeArticleHtml(comment.contentHtml, { imageLinks: true, imageAlt: t("评论图片") })
+      );
+      if (out.indexOf("zm-comment-inline-image") !== -1) out = out.replace(/\[图片\]/g, "");
+      return out;
+    }, [comment.contentHtml]);
 
     useEffect(() => {
       aliveRef.current = true;
@@ -2857,6 +3391,10 @@ export default function activate(ctx) {
     });
     const userReqRef = useRef(0);
     const [userCard, setUserCard] = useState(null);
+    const html = useMemo(
+      () => sanitizeArticleHtml(item && typeof item.contentHtml === "string" ? item.contentHtml : ""),
+      [item && typeof item.contentHtml === "string" ? item.contentHtml : ""]
+    );
 
     useEffect(() => {
       aliveRef.current = true;
@@ -2870,7 +3408,7 @@ export default function activate(ctx) {
       commentsBusyRef.current = true;
       setComments((prev) => Object.assign({}, prev, { status: "loading", error: "", needLogin: false }));
       try {
-        const res = await fetchComments(item.id, 0);
+        const res = await fetchComments(item.id, 0, item.kind);
         if (!aliveRef.current) return;
         if (res.ok) {
           const rawCount = rawCommentList(res.json).length;
@@ -2906,7 +3444,7 @@ export default function activate(ctx) {
       commentsBusyRef.current = true;
       setComments((prev) => Object.assign({}, prev, { loadingMore: true, error: "" }));
       try {
-        const res = await fetchComments(item.id, offset);
+        const res = await fetchComments(item.id, offset, item.kind);
         if (!aliveRef.current) return;
         if (res.ok) {
           const rawCount = rawCommentList(res.json).length;
@@ -2983,7 +3521,6 @@ export default function activate(ctx) {
         h("div", { className: "zm-state" }, "这篇文章已不在当前列表中")
       );
     }
-    const html = sanitizeArticleHtml(item.contentHtml);
 
     let commentsNode;
     if (comments.status === "idle") {
@@ -3157,7 +3694,6 @@ export default function activate(ctx) {
     useEffect(() => {
       if (!s.hydrated || syncedRef.current) return;
       syncedRef.current = true;
-      setCookieInput(state.auth && state.auth.cookie ? state.auth.cookie : "");
       setTitleDraft(state.settings.stealthTitle || DEFAULT_SETTINGS.stealthTitle);
     }, [s.hydrated]);
 
@@ -3165,7 +3701,7 @@ export default function activate(ctx) {
     let statusText;
     if (!loggedIn) statusText = "未登录 · 当前为匿名推荐";
     else if (state.auth.userName) statusText = "已登录：" + state.auth.userName;
-    else statusText = "已保存 Cookie，尚未验证";
+    else statusText = "已登录";
 
     const handleSaveCookie = async () => {
       const cookie = cookieInput.trim();
@@ -3178,8 +3714,12 @@ export default function activate(ctx) {
       setAuthMessage(null);
       try {
         const test = await saveCookie(cookie);
-        if (test.ok) setAuthMessage({ kind: "ok", text: "登录有效：" + test.name + "，已切换为账号推荐" });
-        else setAuthMessage({ kind: "error", text: test.message });
+        if (test.ok) {
+          setCookieInput("");
+          setAuthMessage({ kind: "ok", text: "登录有效：" + test.name + "，已切换为账号推荐" });
+        } else {
+          setAuthMessage({ kind: "error", text: test.message });
+        }
       } catch (e) {
         setAuthMessage({ kind: "error", text: (e && e.message) || "测试登录失败" });
       } finally {
@@ -3254,7 +3794,7 @@ export default function activate(ctx) {
         h(
           "p",
           { className: "zm-set-warn" },
-          "Cookie 等同账号凭据，只保存在本机插件存储并只发送给 api.zhihu.com；公用电脑请勿填写，用完点「退出登录」清除。"
+          "Cookie 等同账号凭据，仅保存在本次运行的内存中（不写入插件存储，退出插件或重启后自动失效），且只发送给 api.zhihu.com；公用电脑请用完点「退出登录」清除。"
         ),
         h(
           "div",
@@ -3586,6 +4126,8 @@ export default function activate(ctx) {
 
   return () => {
     feedSeq += 1;
+    searchSeq += 1;
+    state.auth = null;
     if (persistTimer !== null) {
       clearTimeout(persistTimer);
       persistTimer = null;

@@ -1,15 +1,19 @@
 {
   "name": "ccgui-plugin-zhihu-moyu",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "private": true,
   "description": "CC GUI 插件：带薪知乎 —— 右下角悬浮球刷知乎推荐（非官方）",
   "type": "module",
   "packageManager": "pnpm@9.15.0",
   "scripts": {
     "build": "vite build",
-    "validate": "node scripts/validate-manifest.mjs"
+    "validate": "node scripts/validate-manifest.mjs",
+    "test": "vite build && node scripts/test-security.mjs"
   },
   "devDependencies": {
+    "jsdom": "26.1.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
     "vite": "^6.0.0"
   }
 }

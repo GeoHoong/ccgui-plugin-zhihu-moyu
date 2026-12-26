@@ -8,6 +8,7 @@ on:
     tags:
       - "v*"
       - "[0-9]*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -40,6 +41,9 @@ jobs:
           fi
 
       - run: pnpm build
+
+      - name: Security regression tests
+        run: pnpm test
 
       - name: Generate checksums
         run: |
