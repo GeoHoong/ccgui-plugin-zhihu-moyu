@@ -34,6 +34,24 @@ const { default: activate } = await import("../main.js");
 
 const GOOD_COOKIE = "z_c0=good; d_c0=test";
 const BAD_COOKIE = "z_c0=bad; d_c0=test";
+const IMAGE_HOSTS = [
+  "pic1.zhimg.com",
+  "pic2.zhimg.com",
+  "pic3.zhimg.com",
+  "pic4.zhimg.com",
+  "picx.zhimg.com",
+  "pica.zhimg.com",
+];
+const PROXY_PREFIX = "pluginasset://remote?url=";
+function proxiedUrl(original) {
+  return PROXY_PREFIX + encodeURIComponent(original);
+}
+function isProxySrc(src) {
+  return typeof src === "string" && src.startsWith(PROXY_PREFIX);
+}
+function decodedOrigin(src) {
+  return decodeURIComponent(src.slice(PROXY_PREFIX.length));
+}
 const SEARCH_RESPONSE = {
   data: [
     {
@@ -154,7 +172,10 @@ function defaultBridge(state = {}) {
       return { status: 200, body: JSON.stringify(SEARCH_RESPONSE) };
     }
     if (/\/comments(\?|$)/.test(url)) {
-      return { status: 200, body: JSON.stringify({ data: [], paging: { is_end: true, totals: 0 } }) };
+      return {
+        status: 200,
+        body: JSON.stringify(state.comments || { data: [], paging: { is_end: true, totals: 0 } }),
+      };
     }
     return { status: 404, body: "" };
   };
@@ -162,6 +183,7 @@ function defaultBridge(state = {}) {
 
 async function createEnv(storage, bridge) {
   const calls = [];
+  const imageCalls = [];
   const defs = { overlay: null, settings: null };
   const ctx = {
     pluginId: "zhihu-moyu",
@@ -170,6 +192,14 @@ async function createEnv(storage, bridge) {
     host: { appVersion: "1.3.0", sdkVersion: "0.3.28", locale: "zh-CN", isWeb: false },
     i18n: { addBundle() { return () => {}; } },
     storage: storage.api,
+    assets: {
+      remoteUrl(url) {
+        imageCalls.push(url);
+        const host = new URL(url).hostname.toLowerCase();
+        if (!IMAGE_HOSTS.includes(host)) throw new Error("unauthorized image host: " + host);
+        return PROXY_PREFIX + encodeURIComponent(url);
+      },
+    },
     bridge: {
       invoke: async (cmd, args) => {
         const headers = args.headers || {};
@@ -207,7 +237,7 @@ async function createEnv(storage, bridge) {
     });
     document.body.innerHTML = "";
   };
-  return { calls, defs, openPanel, close };
+  return { calls, imageCalls, defs, openPanel, close };
 }
 
 function settingsText() {
@@ -368,10 +398,11 @@ await test("logout clears session and restart does not restore credential", asyn
   }
 });
 
-// 5) 缩略图、正文图片、放大预览统一复用 zhimg 白名单
-await test("thumbnails, inline images and lightbox only load zhimg.com URLs", async () => {
+// 5) 缩略图、正文图片、放大预览：已授权主机走 ctx.assets.remoteUrl 代理，未授权主机跳过/无直连
+await test("thumbnails, inline images and lightbox use proxied authorized image hosts only", async () => {
   const storage = makeStorage();
   const evil = "https://evil.example";
+  const unlisted = "https://pic9.zhimg.com";
   const feed = makeFeed(
     makeTarget("t1", "外链缩略图", {
       thumbnail: evil + "/track.jpg",
@@ -379,42 +410,85 @@ await test("thumbnails, inline images and lightbox only load zhimg.com URLs", as
         "<p>正文</p>" +
         '<div class="highlight"><pre><code class="language-js">const a = 1;\n  const b = 2;</code></pre></div>' +
         '<img src="' + evil + '/inline.png">' +
-        '<img src="https://picx.zhimg.com/50/body-ok.jpg">' +
+        '<img src="https://pic1.zhimg.com/50/body-ok.jpg">' +
         '<img data-original="https://picx.zhimg.com/50/lazy-ok.jpg" src="data:image/svg+xml,%3Csvg%3E">' +
-        '<img data-original="' + evil + '/lazy-evil.jpg" src="data:image/svg+xml,%3Csvg%3E">',
+        '<img data-original="' + evil + '/lazy-evil.jpg" src="data:image/svg+xml,%3Csvg%3E">' +
+        '<img src="' + unlisted + '/50/unlisted.jpg">',
     }),
     makeTarget("t2", "合法缩略图", { thumbnail: "https://picx.zhimg.com/50/ok.jpg" }),
     makeTarget("t3", "回退缩略图", {
       thumbnails: [evil + "/bad.jpg", "https://pic1.zhimg.com/50/fallback.jpg"],
-    })
+    }),
+    makeTarget("t4", "未授权CDN缩略图", { thumbnail: unlisted + "/50/not-allowed.jpg" })
   );
   const env = await createEnv(storage, defaultBridge({ feed }));
   try {
     await env.openPanel();
-    await waitFor(() => document.querySelectorAll(".zm-card").length === 3, 2500);
+    await waitFor(() => document.querySelectorAll(".zm-card").length === 4, 2500);
     const cards = Array.from(document.querySelectorAll(".zm-card"));
-    assert(cards.length === 3, "expected 3 cards");
+    assert(cards.length === 4, "expected 4 cards");
     assert(!cards[0].querySelector(".zm-card-thumb"), "external thumbnail must not render");
     const okThumb = cards[1].querySelector(".zm-card-thumb");
-    assert(okThumb && okThumb.getAttribute("src") === "https://picx.zhimg.com/50/ok.jpg", "zhimg thumbnail should render");
+    assert(
+      okThumb && okThumb.getAttribute("src") === proxiedUrl("https://picx.zhimg.com/50/ok.jpg"),
+      "authorized zhimg thumbnail should render through image proxy"
+    );
     const fallbackThumb = cards[2].querySelector(".zm-card-thumb");
     assert(
-      fallbackThumb && fallbackThumb.getAttribute("src") === "https://pic1.zhimg.com/50/fallback.jpg",
-      "should fall back to allowed zhimg thumbnail"
+      fallbackThumb && fallbackThumb.getAttribute("src") === proxiedUrl("https://pic1.zhimg.com/50/fallback.jpg"),
+      "should fall back to authorized zhimg thumbnail through image proxy"
     );
-    assert(!document.body.innerHTML.includes("evil.example"), "external thumbnail URL must not appear in DOM");
+    assert(!cards[3].querySelector(".zm-card-thumb"), "zhimg subdomain not declared in manifest must not render");
+    assert(
+      Array.from(document.querySelectorAll("img")).every((img) => isProxySrc(img.getAttribute("src"))),
+      "all rendered img src must be proxied capability URLs"
+    );
+    assert(
+      !document.body.innerHTML.includes("evil.example") && !document.body.innerHTML.includes("pic9.zhimg.com"),
+      "unauthorized image URLs must not appear in DOM"
+    );
+    await waitFor(() => env.imageCalls.length >= 2, 1500);
+    assert(
+      env.imageCalls.length > 0 &&
+        env.imageCalls.every((url) => IMAGE_HOSTS.includes(new URL(url).hostname.toLowerCase())),
+      "remoteUrl must only receive authorized hosts"
+    );
 
     await click(cards[0]);
     await waitFor(() => document.querySelector(".zm-article-body"), 2500);
     const body = document.querySelector(".zm-article-body");
     const preCode = body.querySelector("pre code");
-    assert(preCode && preCode.textContent.includes("const a = 1;") && preCode.textContent.includes("\n  const b = 2;"), "pre/code block must be preserved with formatting");
+    assert(
+      preCode &&
+        preCode.textContent.includes("const a = 1;") &&
+        preCode.textContent.includes("\n  const b = 2;"),
+      "pre/code block must be preserved with formatting"
+    );
     const imgs = Array.from(body.querySelectorAll("img"));
-    const srcs = imgs.map((img) => img.getAttribute("src"));
-    assert(srcs.length === 2 && srcs.includes("https://picx.zhimg.com/50/body-ok.jpg") && srcs.includes("https://picx.zhimg.com/50/lazy-ok.jpg"), "external inline/lazy images must be stripped, lazy zhimg image should load");
-    assert(!document.body.innerHTML.includes("evil.example"), "external inline URL must not appear in reader DOM");
+    assert(imgs.length === 2, "only authorized body images should render");
+    const origins = imgs.map((img) => img.getAttribute("data-zm-src"));
+    assert(
+      origins.includes("https://pic1.zhimg.com/50/body-ok.jpg") &&
+        origins.includes("https://picx.zhimg.com/50/lazy-ok.jpg"),
+      "body images should keep normalized origin for preview"
+    );
+    assert(
+      imgs.every(
+        (img) =>
+          isProxySrc(img.getAttribute("src")) &&
+          decodedOrigin(img.getAttribute("src")) === img.getAttribute("data-zm-src")
+      ),
+      "body images must use proxied src"
+    );
+    assert(
+      !body.innerHTML.includes("evil.example") && !body.innerHTML.includes("pic9.zhimg.com"),
+      "unauthorized inline/lazy image URLs must be stripped"
+    );
+    assert(
+      !imgs.some((img) => /^https?:/i.test(img.getAttribute("src"))),
+      "no direct http image requests in body"
+    );
 
-    // 直接插入外部图片并点击：handleContentImageClick / openLightbox 本身也必须拒绝
     const injected = document.createElement("img");
     injected.setAttribute("src", evil + "/direct.png");
     body.appendChild(injected);
@@ -422,10 +496,135 @@ await test("thumbnails, inline images and lightbox only load zhimg.com URLs", as
     assert(!document.querySelector(".zm-lightbox"), "external image click must not open lightbox");
     injected.remove();
 
-    await click(imgs[0]);
+    const injectedUnlisted = document.createElement("img");
+    injectedUnlisted.setAttribute("src", proxiedUrl("https://picx.zhimg.com/50/fake.jpg"));
+    injectedUnlisted.setAttribute("data-zm-src", unlisted + "/50/unlisted.jpg");
+    body.appendChild(injectedUnlisted);
+    await click(injectedUnlisted);
+    assert(!document.querySelector(".zm-lightbox"), "undeclared zhimg host must not open lightbox");
+    injectedUnlisted.remove();
+
+    const allowedImg = imgs.find(
+      (img) => img.getAttribute("data-zm-src") === "https://pic1.zhimg.com/50/body-ok.jpg"
+    );
+    await click(allowedImg);
     const lightboxImg = await waitFor(() => document.querySelector(".zm-lightbox-img"), 2000);
-    assert(lightboxImg && lightboxImg.getAttribute("src") === "https://picx.zhimg.com/50/body-ok.jpg", "lightbox should show allowed image");
-    assert(!document.body.innerHTML.includes("evil.example"), "lightbox must not render external image");
+    assert(
+      lightboxImg &&
+        lightboxImg.getAttribute("src") === proxiedUrl("https://pic1.zhimg.com/50/body-ok.jpg"),
+      "lightbox should render authorized image via proxy"
+    );
+    assert(
+      !/^https?:/i.test(lightboxImg.getAttribute("src")),
+      "lightbox img must not use direct remote URL"
+    );
+    assert(
+      !document.body.innerHTML.includes("evil.example") && !document.body.innerHTML.includes("pic9.zhimg.com"),
+      "lightbox must not render unauthorized image"
+    );
+  } finally {
+    await env.close();
+  }
+});
+
+// 5b) 评论表情、头像、评论附件统一走图片代理，未授权主机跳过/占位
+await test("comment emoji, avatars and attachments use image proxy and skip unauthorized hosts", async () => {
+  const comments = {
+    data: [
+      {
+        id: "c1",
+        content: "<p>看到这个[捂脸]</p>",
+        likes_count: 2,
+        author: {
+          member: {
+            name: "评论甲",
+            avatar_url: "https://picx.zhimg.com/50/avatar-ok.jpg",
+            url_token: "u1",
+          },
+        },
+        pics: [{ url: "https://pic1.zhimg.com/50/comment-ok.jpg", width: 100, height: 100 }],
+      },
+      {
+        id: "c2",
+        content: "<p>未授权图片</p>",
+        likes_count: 1,
+        author: {
+          member: {
+            name: "评论乙",
+            avatar_url: "https://pic9.zhimg.com/50/avatar-bad.jpg",
+            url_token: "u2",
+          },
+        },
+        pics: [
+          { url: "https://evil.example/x.jpg" },
+          { url: "https://pic9.zhimg.com/50/comment-bad.jpg" },
+        ],
+      },
+    ],
+    paging: { is_end: true, totals: 2 },
+  };
+  const feed = makeFeed(
+    makeTarget("cfeed", "表情评论测试", { comment_count: 2, content: "<p>文章正文</p>" })
+  );
+  const storage = makeStorage();
+  const env = await createEnv(storage, defaultBridge({ feed, comments }));
+  try {
+    await env.openPanel();
+    await waitFor(() => settingsText().includes("未登录"), 2500);
+    await loginWith(GOOD_COOKIE);
+    await waitFor(() => settingsText().includes("已登录：测试用户"), 2500);
+    await waitFor(() => document.querySelectorAll(".zm-card").length === 1, 2500);
+    await click(document.querySelector(".zm-card"));
+    await waitFor(() => document.querySelector(".zm-article-body"), 2500);
+    const commentsBtn = findButton(document.querySelector(".zm-reader"), "查看评论（2）");
+    assert(commentsBtn, "comments button should show total");
+    await click(commentsBtn);
+    await waitFor(() => document.querySelectorAll(".zm-comment").length === 2, 3000);
+
+    const emojiImg = document.querySelector(".zm-comment-emoji");
+    assert(emojiImg && isProxySrc(emojiImg.getAttribute("src")), "emoji image must use proxy src");
+    const emojiOrigin = emojiImg.getAttribute("data-zm-src");
+    assert(
+      IMAGE_HOSTS.includes(new URL(emojiOrigin).hostname.toLowerCase()),
+      "emoji origin should be an authorized zhimg host"
+    );
+    assert(
+      decodedOrigin(emojiImg.getAttribute("src")) === emojiOrigin,
+      "emoji proxy should wrap original URL"
+    );
+
+    const avatarImgs = Array.from(document.querySelectorAll(".zm-avatar-img"));
+    assert(
+      avatarImgs.length === 1 &&
+        avatarImgs[0].getAttribute("src") === proxiedUrl("https://picx.zhimg.com/50/avatar-ok.jpg"),
+      "only authorized avatar should render through proxy: " +
+        JSON.stringify(avatarImgs.map((x) => x.getAttribute("src")))
+    );
+    assert(
+      document.querySelectorAll(".zm-avatar-fallback").length >= 1,
+      "unauthorized avatar should fall back to placeholder initial"
+    );
+
+    const commentImgs = Array.from(document.querySelectorAll(".zm-comment-images img"));
+    assert(
+      commentImgs.length === 1 &&
+        commentImgs[0].getAttribute("data-zm-src") === "https://pic1.zhimg.com/50/comment-ok.jpg" &&
+        commentImgs[0].getAttribute("src") === proxiedUrl("https://pic1.zhimg.com/50/comment-ok.jpg"),
+      "comment attachment should use proxy"
+    );
+    assert(
+      Array.from(document.querySelectorAll("img")).every((img) => isProxySrc(img.getAttribute("src"))),
+      "all images in comments must be proxied"
+    );
+    assert(
+      !document.body.innerHTML.includes("pic9.zhimg.com") &&
+        !document.body.innerHTML.includes("evil.example"),
+      "unauthorized URLs must not be in comment DOM"
+    );
+    assert(
+      env.imageCalls.every((url) => IMAGE_HOSTS.includes(new URL(url).hostname.toLowerCase())),
+      "image proxy only called with authorized hosts"
+    );
   } finally {
     await env.close();
   }
@@ -505,6 +704,19 @@ await test("cached feed restores only zhimg thumbnails and ignores legacy cache 
           createdAt: 1,
           updatedAt: 2,
         },
+        {
+          id: "old-3",
+          questionTitle: "旧缓存未授权CDN",
+          author: "c",
+          headline: "",
+          voteup: 1,
+          comment: 0,
+          excerpt: "e",
+          thumbnail: "https://pic9.zhimg.com/50/old-unlisted.jpg",
+          contentHtml: "<p>old 3</p>",
+          createdAt: 1,
+          updatedAt: 2,
+        },
       ],
       nextUrl: null,
       mode: "anon",
@@ -515,13 +727,29 @@ await test("cached feed restores only zhimg thumbnails and ignores legacy cache 
   const env = await createEnv(storage, defaultBridge());
   try {
     await env.openPanel();
-    await waitFor(() => document.querySelectorAll(".zm-card").length === 2, 2500);
+    await waitFor(() => document.querySelectorAll(".zm-card").length === 3, 2500);
     assert(!env.calls.some((c) => c.url.includes("/topstory/recommend")), "valid cached feed should not refetch");
     const cards = Array.from(document.querySelectorAll(".zm-card"));
     assert(!cards[0].querySelector(".zm-card-thumb"), "cached external thumbnail must be dropped");
     const ok = cards[1].querySelector(".zm-card-thumb");
-    assert(ok && ok.getAttribute("src") === "https://picx.zhimg.com/50/old-ok.jpg", "cached zhimg thumbnail should stay");
-    assert(!document.body.innerHTML.includes("evil.example"), "cached external URL must not appear in DOM");
+    assert(
+      ok && ok.getAttribute("src") === proxiedUrl("https://picx.zhimg.com/50/old-ok.jpg"),
+      "cached authorized zhimg thumbnail should render through proxy"
+    );
+    assert(
+      !cards[2].querySelector(".zm-card-thumb"),
+      "cached thumbnail on undeclared zhimg host must be dropped"
+    );
+    assert(
+      !document.body.innerHTML.includes("evil.example") &&
+        !document.body.innerHTML.includes("pic9.zhimg.com"),
+      "cached unauthorized URLs must not appear in DOM"
+    );
+    assert(
+      env.imageCalls.length > 0 &&
+        env.imageCalls.every((url) => IMAGE_HOSTS.includes(new URL(url).hostname.toLowerCase())),
+      "cached thumbnail proxy only called with authorized hosts"
+    );
   } finally {
     await env.close();
   }

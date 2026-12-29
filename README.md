@@ -52,6 +52,7 @@
 | `i18n` | 注册 `zh-CN` / `en` 界面文案 |
 | `network:api.zhihu.com` | 推荐流、翻页、`/me` 测试登录、搜索与翻页、评论与回复、回复探测 |
 | `network:www.zhihu.com` | 用户资料卡（`api/v4/members/{url_token}`，匿名请求，不带 Cookie） |
+| `network:pic1.zhimg.com` `network:pic2.zhimg.com` `network:pic3.zhimg.com` `network:pic4.zhimg.com` `network:picx.zhimg.com` `network:pica.zhimg.com` | 仅通过宿主 `ctx.assets.remoteUrl` 代理加载正文 / 评论 / 表情 / 头像 / 缩略图 / 放大预览中的知乎图片；未授权主机跳过不加载 |
 
 样式由 `styles.css` 静态资源加载，不注入远程 CSS，不使用 `eval` / `new Function` / `localStorage` / Tauri 内部 API。
 
@@ -65,9 +66,10 @@
 | 评论 / 更多评论 | `api.zhihu.com/answers/{id}/comments` | 带 |
 | 回复 / 回复探测 | `api.zhihu.com/comments/{id}/child_comments`（`limit=20` 加载，`limit=1` 探测） | 带 |
 | 用户资料卡 | `www.zhihu.com/api/v4/members/{url_token}` | **不带** |
+| 图片（正文 / 评论 / 表情 / 头像 / 缩略图 / 预览） | 经宿主 `ctx.assets.remoteUrl` 代理，仅 `pic1/pic2/pic3/pic4/picx/pica.zhimg.com`（不直接把外部 URL 赋给 `img.src`，也不直连图片主机） | 不放 Cookie |
 
 - 设置、推荐流缓存与已读记录只存在本机插件存储（`ctx.storage`）；登录 Cookie 仅保存在本次运行内存，不落盘；不收集、不上传、无遥测
-- 内容图片（正文 / 评论 / 表情 / 头像 / 缩略图 / 缓存恢复 / 放大预览）统一只允许加载 `https://*.zhimg.com/` 图片，其它外域图片会被过滤
+- 内容图片（正文 / 评论 / 表情 / 头像 / 缩略图 / 缓存恢复 / 放大预览）统一先校验为已授权主机 `pic1/pic2/pic3/pic4/picx/pica.zhimg.com`，再经 `ctx.assets.remoteUrl` 生成宿主受控地址加载；未授权主机（含其它 zhimg 子域、外域）直接跳过，不产生直连请求
 - 正文与评论 HTML 经 `DOMParser` 白名单清洗：去脚本 / 样式 / 表单 / 内嵌框架与全部事件属性，外链一律降级为纯文本，防止导航宿主 webview
 
 ## 已知限制
@@ -75,7 +77,7 @@
 - 知乎推荐、评论、回复、用户资料均为**非官方接口**，可能随时调整字段或增加风控；接口失效时会显示中文错误提示并保留已有缓存
 - 评论、回复与搜索必须登录（Cookie）后才能使用；登录状态只在本次运行有效，重启 CC GUI 后需重新粘贴 Cookie；登录失效时推荐自动回落匿名
 - 推荐流接口不返回评论的回复数量，插件会在评论进入可视区时对每条顶层评论发一次 `child_comments?limit=1` 探测（结果按评论 id 缓存于本次会话，失败不缓存）；长评论列表会产生若干小请求
-- 评论里的图片依赖内容中的 `zhimg.com` 图片链接或附件字段；非 `zhimg.com` 图片不会加载
+- 评论里的图片依赖内容中的已授权 `zhimg.com` 图片链接或附件字段；其它主机图片不会加载
 - 匿名推荐为通用推荐，与账号兴趣无关；个性化推荐需要登录 Cookie
 - 本项目代码含 AI 生成内容，已按相同标准人工审查与测试
 
@@ -85,7 +87,7 @@
 pnpm install        # 安装依赖（Vite；测试另需 react / react-dom / jsdom）
 pnpm build          # 产出仓库根 main.js + styles.css（均不入库）
 pnpm validate       # 校验 manifest / 权限 / 素材 / 黑名单 / 体积 / i18n / CSS
-pnpm test           # 自动构建并运行安全回归测试（模拟数据：凭据不落盘、清理旧数据、图片域名白名单、旧缓存、输入法 Enter、搜索刷新状态）
+pnpm test           # 自动构建并运行安全回归测试（模拟数据：凭据不落盘、清理旧数据、图片代理/授权主机、旧缓存、输入法 Enter、搜索刷新状态）
 ```
 
 目录结构：

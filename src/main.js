@@ -15,6 +15,17 @@ const SEARCH_URL_PREFIX = SEARCH_ENDPOINT + "?";
 const MEMBER_URL_PREFIX = "https://www.zhihu.com/api/v4/members/";
 const MEMBER_INCLUDE =
   "include=name,headline,description,avatar_url,avatar_url_template,url_token,answer_count,articles_count,follower_count,voteup_count,is_org";
+// 知乎图片 CDN 主机白名单：必须与 manifest.json / 市场索引中的 network:<host> 授权逐项一致；
+// 所有远程图片都经 ctx.assets.remoteUrl 生成宿主受控地址，未授权主机跳过不加载。
+const IMAGE_HOSTS = [
+  "pic1.zhimg.com",
+  "pic2.zhimg.com",
+  "pic3.zhimg.com",
+  "pic4.zhimg.com",
+  "picx.zhimg.com",
+  "pica.zhimg.com",
+];
+const ALLOWED_IMAGE_HOSTS = new Set(IMAGE_HOSTS);
 const COMMENT_PAGE_SIZE = 20;
 // 评论列表的 include 参数：让服务端把作者 / 回复对象 / 子评论数完整带回来（web v4 约定）
 const COMMENT_INCLUDE =
@@ -587,9 +598,25 @@ function unwrapMember(raw) {
   return raw;
 }
 
-// 仅放行 https 的知乎图片 CDN 地址（zhimg.com），避免把外部站点的图片/追踪像素直接加载进宿主 webview
+// 仅放行已声明授权的 https 知乎图片 CDN 主机；返回规范化后的 URL，非法/未授权返回空串。
+function normalizeImageUrl(value) {
+  if (typeof value !== "string") return "";
+  const raw = value.trim();
+  if (!raw) return "";
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch (e) {
+    return "";
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return "";
+  if (!ALLOWED_IMAGE_HOSTS.has(parsed.hostname.toLowerCase())) return "";
+  return parsed.href;
+}
+
+// 兼容既有调用：仅判断是否属于已授权的 zhimg 图片主机
 function isZhimgHttpsUrl(value) {
-  return typeof value === "string" && /^https:\/\/([a-z0-9-]+\.)*zhimg\.com\//i.test(value);
+  return !!normalizeImageUrl(value);
 }
 
 // 知乎头像链接规整：替换 {size} 占位与 _xs/_s/_m/_l/_xl/_is 尺寸后缀，仅放行 zhimg.com 的 https 地址
@@ -840,17 +867,23 @@ function sanitizeArticleHtml(html, options) {
       }
       if (tag === "A") {
         const href = (child.getAttribute("href") || "").trim();
-        if (options && options.imageLinks && isZhimgHttpsUrl(href)) {
+        const originalHref = options && options.imageLinks ? normalizeImageUrl(href) : "";
+        if (originalHref) {
           // 评论里「查看图片」实际是指向 zhimg 图片的链接：直接换成可点击放大的图片
-          const linkText = (child.textContent || "").trim();
-          const img = doc.createElement("img");
-          img.setAttribute("class", "zm-comment-inline-image");
-          img.setAttribute("src", href);
-          img.setAttribute("alt", linkText && linkText !== "查看图片" ? linkText : (options.imageAlt || "评论图片"));
-          img.setAttribute("loading", "lazy");
-          img.setAttribute("referrerpolicy", "no-referrer");
-          if (child.parentNode) child.parentNode.replaceChild(img, child);
-          continue;
+          const proxiedHref =
+            typeof options.resolveImage === "function" ? options.resolveImage(originalHref) : "";
+          if (proxiedHref) {
+            const linkText = (child.textContent || "").trim();
+            const img = doc.createElement("img");
+            img.setAttribute("class", "zm-comment-inline-image");
+            img.setAttribute("src", proxiedHref);
+            img.setAttribute("data-zm-src", originalHref);
+            img.setAttribute("alt", linkText && linkText !== "查看图片" ? linkText : (options.imageAlt || "评论图片"));
+            img.setAttribute("loading", "lazy");
+            img.setAttribute("referrerpolicy", "no-referrer");
+            if (child.parentNode) child.parentNode.replaceChild(img, child);
+            continue;
+          }
         }
         const span = doc.createElement("span");
         while (child.firstChild) span.appendChild(child.firstChild);
@@ -860,22 +893,27 @@ function sanitizeArticleHtml(html, options) {
       }
       if (tag === "IMG") {
         // 知乎部分图片使用懒加载字段，真实地址可能在 data-original / data-actualsrc / data-src
-        const src =
+        const original =
           [
             child.getAttribute("data-original"),
             child.getAttribute("data-actualsrc"),
             child.getAttribute("data-src"),
             child.getAttribute("src"),
           ]
-            .map((value) => (typeof value === "string" ? value.trim() : ""))
-            .find((value) => isZhimgHttpsUrl(value)) || "";
+            .map((value) => normalizeImageUrl(value))
+            .find(Boolean) || "";
+        const proxied =
+          original && typeof options.resolveImage === "function"
+            ? options.resolveImage(original)
+            : "";
         const alt = child.getAttribute("alt") || "";
         for (const attr of Array.from(child.attributes)) child.removeAttribute(attr.name);
-        if (!src) {
+        if (!original || !proxied) {
           if (child.parentNode) child.parentNode.removeChild(child);
           continue;
         }
-        child.setAttribute("src", src);
+        child.setAttribute("src", proxied);
+        child.setAttribute("data-zm-src", original);
         if (alt) child.setAttribute("alt", alt);
         child.setAttribute("loading", "lazy");
         child.setAttribute("referrerpolicy", "no-referrer");
@@ -899,8 +937,9 @@ function sanitizeArticleHtml(html, options) {
   return doc.body.innerHTML;
 }
 
-// 把评论正文里的 [吃瓜] 等表情 token 换成知乎表情图片（只处理文本节点，图片地址来自内置 ZHIHU_EMOJI）
-function injectEmojiIntoHtml(html) {
+// 把评论正文里的 [吃瓜] 等表情 token 换成知乎表情图片（只处理文本节点，图片地址来自内置 ZHIHU_EMOJI）；
+// 表情图片同样必须经 resolveImage 生成受控代理地址，未授权/代理不可用时保留原文 token，不直连外部 URL。
+function injectEmojiIntoHtml(html, options) {
   if (typeof DOMParser === "undefined" || typeof html !== "string" || !html) return html;
   let doc;
   try {
@@ -924,13 +963,19 @@ function injectEmojiIntoHtml(html) {
         tokenRe.lastIndex = 0;
         while ((m = tokenRe.exec(text))) {
           const token = m[0];
-          const url = ZHIHU_EMOJI[token];
-          if (!url) continue;
+          const rawUrl = ZHIHU_EMOJI[token];
+          const original = rawUrl ? normalizeImageUrl(rawUrl) : "";
+          const proxied =
+            original && options && typeof options.resolveImage === "function"
+              ? options.resolveImage(original)
+              : "";
+          if (!original || !proxied) continue;
           changed = true;
           if (m.index > lastIndex) frag.appendChild(doc.createTextNode(text.slice(lastIndex, m.index)));
           const img = doc.createElement("img");
           img.setAttribute("class", "zm-comment-emoji");
-          img.setAttribute("src", url);
+          img.setAttribute("src", proxied);
+          img.setAttribute("data-zm-src", original);
           img.setAttribute("alt", token);
           img.setAttribute("title", token.slice(1, -1));
           img.setAttribute("referrerpolicy", "no-referrer");
@@ -1140,6 +1185,20 @@ export default function activate(ctx) {
       return Promise.resolve(ctx.storage.delete(key)).catch(() => {});
     } catch (e) {
       return Promise.resolve();
+    }
+  }
+
+  // 远程图片统一经宿主的 ctx.assets.remoteUrl 生成受控代理地址（复用 network:<host> 授权）；
+  // 未授权主机、宿主未提供该能力或生成失败时返回空串，由调用方跳过/占位，绝不回退直连。
+  function proxiedImageUrl(value) {
+    const original = normalizeImageUrl(value);
+    if (!original) return "";
+    if (!ctx.assets || typeof ctx.assets.remoteUrl !== "function") return "";
+    try {
+      const proxied = ctx.assets.remoteUrl(original);
+      return typeof proxied === "string" && proxied ? proxied : "";
+    } catch (e) {
+      return "";
     }
   }
 
@@ -2068,8 +2127,17 @@ export default function activate(ctx) {
   }
 
   function openLightbox(src, alt) {
-    if (!isZhimgHttpsUrl(src)) return;
-    setState({ lightbox: { src: src, alt: typeof alt === "string" ? alt : "" } });
+    const original = normalizeImageUrl(src);
+    if (!original) return;
+    const resolved = proxiedImageUrl(original);
+    if (!resolved) return;
+    setState({
+      lightbox: {
+        src: original,
+        resolved: resolved,
+        alt: typeof alt === "string" ? alt : "",
+      },
+    });
   }
 
   function closeLightbox() {
@@ -2081,9 +2149,9 @@ export default function activate(ctx) {
     const target = event.target;
     if (!target || !target.tagName) return;
     if (String(target.tagName).toUpperCase() !== "IMG") return;
-    const src = target.getAttribute("src") || "";
-    if (!isZhimgHttpsUrl(src)) return;
-    openLightbox(src, target.getAttribute("alt") || "");
+    const origin = target.getAttribute("data-zm-src") || "";
+    if (!normalizeImageUrl(origin)) return;
+    openLightbox(origin, target.getAttribute("alt") || "");
   }
 
   function MoyuWidget() {
@@ -2112,6 +2180,10 @@ export default function activate(ctx) {
     const gestureRef = useRef(null);
     const [dragging, setDragging] = useState(false);
     const [failed, setFailed] = useState(false);
+    const resolved =
+      image && typeof image.resolved === "string" && image.resolved
+        ? image.resolved
+        : proxiedImageUrl(image && image.src);
 
     const applyView = (next) => {
       viewRef.current = next;
@@ -2219,11 +2291,11 @@ export default function activate(ctx) {
           },
           onDoubleClick: onDoubleClick,
         },
-        failed
+        failed || !resolved
           ? h("div", { className: "zm-lightbox-error" }, "图片加载失败")
           : h("img", {
               className: "zm-lightbox-img",
-              src: image.src,
+              src: resolved,
               alt: image.alt || "",
               draggable: false,
               referrerPolicy: "no-referrer",
@@ -2557,7 +2629,7 @@ export default function activate(ctx) {
   }
 
   function FeedCard({ item, read, source }) {
-    const thumbnail = isZhimgHttpsUrl(item.thumbnail) ? item.thumbnail : "";
+    const thumbnail = proxiedImageUrl(item.thumbnail);
     return h(
       "button",
       {
@@ -2889,21 +2961,21 @@ export default function activate(ctx) {
   }
 
   function Avatar({ src, name, size }) {
-    const safeSrc = isZhimgHttpsUrl(src) ? src : "";
+    const resolved = proxiedImageUrl(src);
     const [failed, setFailed] = useState(false);
     const className = "zm-avatar" + (size === "sm" ? " zm-avatar-sm" : size === "lg" ? " zm-avatar-lg" : "");
     const initial = (name || "?").trim().charAt(0) || "?";
     useEffect(() => {
       setFailed(false);
-    }, [safeSrc]);
+    }, [resolved]);
     return h(
       "span",
       { className: className, "aria-hidden": true },
-      !safeSrc || failed ? h("span", { className: "zm-avatar-fallback" }, initial) : null,
-      safeSrc && !failed
+      !resolved || failed ? h("span", { className: "zm-avatar-fallback" }, initial) : null,
+      resolved && !failed
         ? h("img", {
             className: "zm-avatar-img",
-            src: safeSrc,
+            src: resolved,
             alt: "",
             loading: "lazy",
             referrerPolicy: "no-referrer",
@@ -3020,7 +3092,12 @@ export default function activate(ctx) {
     });
     const html = useMemo(() => {
       let out = injectEmojiIntoHtml(
-        sanitizeArticleHtml(comment.contentHtml, { imageLinks: true, imageAlt: t("评论图片") })
+        sanitizeArticleHtml(comment.contentHtml, {
+          imageLinks: true,
+          imageAlt: t("评论图片"),
+          resolveImage: proxiedImageUrl,
+        }),
+        { resolveImage: proxiedImageUrl }
       );
       if (out.indexOf("zm-comment-inline-image") !== -1) out = out.replace(/\[图片\]/g, "");
       return out;
@@ -3296,6 +3373,9 @@ export default function activate(ctx) {
       : toggleCount > 0
         ? "查看回复（" + formatCount(toggleCount) + "）"
         : "查看回复";
+    const commentImages = (Array.isArray(comment.images) ? comment.images : [])
+      .map((url) => ({ original: normalizeImageUrl(url), resolved: proxiedImageUrl(url) }))
+      .filter((entry) => entry.original && entry.resolved);
 
     return h(
       "div",
@@ -3343,14 +3423,15 @@ export default function activate(ctx) {
               dangerouslySetInnerHTML: { __html: html },
             })
           : null,
-        comment.images && comment.images.length > 0
+        commentImages.length > 0
           ? h(
               "div",
               { className: "zm-comment-images", onClick: handleContentImageClick },
-              comment.images.map((url, index) =>
+              commentImages.map((entry) =>
                 h("img", {
-                  key: index + ":" + url,
-                  src: url,
+                  key: entry.original,
+                  src: entry.resolved,
+                  "data-zm-src": entry.original,
                   alt: "评论图片",
                   loading: "lazy",
                   referrerPolicy: "no-referrer",
@@ -3392,7 +3473,10 @@ export default function activate(ctx) {
     const userReqRef = useRef(0);
     const [userCard, setUserCard] = useState(null);
     const html = useMemo(
-      () => sanitizeArticleHtml(item && typeof item.contentHtml === "string" ? item.contentHtml : ""),
+      () =>
+        sanitizeArticleHtml(item && typeof item.contentHtml === "string" ? item.contentHtml : "", {
+          resolveImage: proxiedImageUrl,
+        }),
       [item && typeof item.contentHtml === "string" ? item.contentHtml : ""]
     );
 

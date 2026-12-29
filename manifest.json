@@ -1,7 +1,7 @@
 {
   "id": "zhihu-moyu",
   "name": "带薪知乎",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "minAppVersion": "1.3.0",
   "author": "GeoHoong",
   "repo": "GeoHoong/ccgui-plugin-zhihu-moyu",
@@ -11,7 +11,7 @@
   "icon": "docs/icon.png",
   "screenshots": ["docs/screenshot-1.png", "docs/screenshot-2.png", "docs/screenshot-3.png"],
   "tier": "js",
-  "sdkVersion": ">=0.3.6",
+  "sdkVersion": ">=0.3.28",
   "permissions": [
     "ui:overlay",
     "ui:settings-section",
@@ -19,6 +19,12 @@
     "storage",
     "i18n",
     "network:api.zhihu.com",
-    "network:www.zhihu.com"
+    "network:www.zhihu.com",
+    "network:pic1.zhimg.com",
+    "network:pic2.zhimg.com",
+    "network:pic3.zhimg.com",
+    "network:pic4.zhimg.com",
+    "network:picx.zhimg.com",
+    "network:pica.zhimg.com"
   ]
 }
